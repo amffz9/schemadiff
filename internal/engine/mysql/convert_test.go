@@ -87,8 +87,8 @@ func TestConversionWarnings(t *testing.T) {
 	_, warnings := CreateScript(tables)
 	got := strings.Join(warnings, "\n")
 	for _, want := range []string{
-		"schema sales: MySQL has no schemas; its 2 tables are created in the current database",
-		"schema hr: MySQL has no schemas; its table is created in the current database",
+		"sales: MySQL has no schemas; its 2 tables are created in the current database",
+		"hr: MySQL has no schemas; its table is created in the current database",
 		"sales.A: column x: sqlserver:xml becomes longtext: MySQL does not check that the text is XML",
 		"sales.A: column at: datetime(7) keeps 6 digits of a second on MySQL",
 	} {

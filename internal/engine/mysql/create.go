@@ -140,7 +140,7 @@ func warnSchemas(s *sqlscript.Script, tables []model.Table) {
 		counts[t.Schema]++
 	}
 	for _, schema := range order {
-		s.Warn("schema "+schema, "MySQL has no schemas; its %s created in the current database",
+		s.Warn(schema, "MySQL has no schemas; its %s created in the current database",
 			pick(counts[schema], "table is", fmt.Sprintf("%d tables are", counts[schema])))
 	}
 }
