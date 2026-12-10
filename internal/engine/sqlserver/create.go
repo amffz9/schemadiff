@@ -317,6 +317,9 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 	for _, ix := range addIndexes {
 		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
 	}
+	for _, ix := range p.ChangeIndexes {
+		b.WriteString(indexSQL(t, ix, ix.Name) + " WITH (DROP_EXISTING = ON);\n")
+	}
 	for _, fk := range addForeignKeys {
 		b.WriteString(fkSQL(t, fk) + ";\n")
 	}

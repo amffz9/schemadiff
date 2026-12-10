@@ -162,3 +162,23 @@ func TestPlanSetsDefaults(t *testing.T) {
 		t.Errorf("c = %+v", c)
 	}
 }
+
+func TestPlanChangesIndexes(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}},
+		Indexes: []model.Index{
+			{Name: "IX_a", Columns: []model.IndexColumn{{Name: "a"}}},
+			{Name: "IX_b", Columns: []model.IndexColumn{{Name: "b"}}, Clustered: true},
+		}}
+	desired := current
+	desired.Indexes = []model.Index{
+		{Name: "IX_a", Columns: []model.IndexColumn{{Name: "a"}, {Name: "b"}}},
+		{Name: "IX_b", Columns: []model.IndexColumn{{Name: "b"}}},
+	}
+	p := Plan(desired, current, Options{})
+	if len(p.ChangeIndexes) != 1 || p.ChangeIndexes[0].Name != "IX_a" {
+		t.Errorf("change = %+v", p.ChangeIndexes)
+	}
+	if len(p.Manual) != 1 || p.Manual[0].What != "index IX_b" {
+		t.Errorf("manual = %+v; want IX_b, which changes from clustered", p.Manual)
+	}
+}

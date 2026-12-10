@@ -282,19 +282,15 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 			fmt.Fprintf(&b, "-- manual: %s: index %s has a filter, which MySQL does not have\n", tableLabel(t), ix.Name)
 			continue
 		}
-		var cols []string
-		for _, c := range ix.Columns {
-			if c.Descending {
-				cols = append(cols, quote(c.Name)+" DESC")
-			} else {
-				cols = append(cols, quote(c.Name))
-			}
+		fmt.Fprintf(&b, "ALTER TABLE %s ADD %s;\n", quote(t.Name), indexDef(ix))
+	}
+	for _, ix := range p.ChangeIndexes {
+		if ix.Filter != "" {
+			fmt.Fprintf(&b, "-- manual: %s: index %s has a filter, which MySQL does not have\n", tableLabel(t), ix.Name)
+			continue
 		}
-		kind := "CREATE INDEX "
-		if ix.Unique {
-			kind = "CREATE UNIQUE INDEX "
-		}
-		fmt.Fprintf(&b, "%s%s ON %s (%s);\n", kind, quote(ix.Name), quote(t.Name), strings.Join(cols, ", "))
+		// In one statement, so a foreign key that needs the index is never left without one.
+		fmt.Fprintf(&b, "ALTER TABLE %s DROP INDEX %s, ADD %s;\n", quote(t.Name), quote(ix.Name), indexDef(ix))
 	}
 	for _, fk := range addForeignKeys {
 		b.WriteString(fkSQL(t, fk) + ";\n")
@@ -326,4 +322,21 @@ func fkSQL(t model.Table, fk model.ForeignKey) string {
 		stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
 	}
 	return stmt
+}
+
+// indexDef writes an index as ALTER TABLE ADD takes it.
+func indexDef(ix model.Index) string {
+	var cols []string
+	for _, c := range ix.Columns {
+		if c.Descending {
+			cols = append(cols, quote(c.Name)+" DESC")
+		} else {
+			cols = append(cols, quote(c.Name))
+		}
+	}
+	kind := "INDEX "
+	if ix.Unique {
+		kind = "UNIQUE INDEX "
+	}
+	return kind + quote(ix.Name) + " (" + strings.Join(cols, ", ") + ")"
 }

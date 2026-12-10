@@ -270,6 +270,21 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff after adding constraints: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	// A changed index is rebuilt in place.
+	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'CREATE INDEX IX_Orders_note ON sales.Orders (note, memo) WITH (DROP_EXISTING = ON)'"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
+	rebuild := stdout.String()
+	if !strings.Contains(rebuild, "([note], [memo]) WITH (DROP_EXISTING = ON);") || strings.Contains(rebuild, "manual") {
+		t.Fatalf("index script:\n%s%s", rebuild, stderr.String())
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", rebuild); err != nil {
+		t.Fatalf("running the script: %v\n%s", err, rebuild)
+	}
+
 	// A default is added, then changed: the script drops the old one by the name SQL Server gave it.
 	for i, def := range []string{"N''none''", "N''n/a''"} {
 		if i > 0 {

@@ -177,6 +177,9 @@ func TestMySQLCommands(t *testing.T) {
 			"ALTER COLUMN `placed` DROP DEFAULT"},
 		{"Orders.yaml", "placed: datetime(3) not null default CURRENT_TIMESTAMP(3)", "placed: datetime(3) not null default now",
 			"MODIFY COLUMN `placed` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)"},
+		// The index a foreign key needs is rebuilt in one statement.
+		{"Orders.yaml", "- customer_id: customer_id\n", "- customer_id: customer_id, status\n",
+			"DROP INDEX `customer_id`, ADD INDEX `customer_id` (`customer_id`, `status`)"},
 	} {
 		base := customers
 		if round.file == "Orders.yaml" {

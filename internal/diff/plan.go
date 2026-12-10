@@ -18,6 +18,9 @@ type TablePlan struct {
 	// column nothing else depends on, so no data can be lost.
 	AlterColumns []model.Column
 	AddIndexes   []model.Index
+	// ChangeIndexes are indexes both sides name, with the desired definition; rebuilding an index
+	// loses no data.
+	ChangeIndexes []model.Index
 	// AddForeignKeys are foreign keys current lacks. Adding one changes no data; it fails if rows
 	// break it.
 	AddForeignKeys []model.ForeignKey
@@ -87,9 +90,17 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	for i, it := range checkItems(desired.Checks) {
 		checks[it.desc] = desired.Checks[i]
 	}
+	currentIndexes := map[string]model.Index{}
+	for _, ix := range current.Indexes {
+		currentIndexes["index "+ix.Name] = ix
+	}
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
 		if d.Note || widened[d.What] {
+			continue
+		}
+		if ix, ok := indexes[d.What]; ok && d.A != "" && d.B != "" && currentIndexes[d.What].Clustered == ix.Clustered {
+			p.ChangeIndexes = append(p.ChangeIndexes, ix)
 			continue
 		}
 		if d.A != "" && d.B == "" {
