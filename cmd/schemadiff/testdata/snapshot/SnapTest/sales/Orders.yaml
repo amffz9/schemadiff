@@ -1,0 +1,12 @@
+table: Orders
+columns:
+  id: bigint identity(1000,1) not null
+  customer_id: int not null -> dbo.Customers.id
+  total:
+    type: decimal(19,4)
+    nullable: false
+    check: '[total]>=(0)'
+  placed: date not null
+primary_key: {name: PK_Orders, columns: [id]}
+indexes:
+  - IX_Orders_placed: placed desc include (total)

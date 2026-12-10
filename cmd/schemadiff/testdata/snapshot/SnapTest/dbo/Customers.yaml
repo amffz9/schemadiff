@@ -1,0 +1,6 @@
+table: Customers
+columns:
+  id: int pk identity
+  code: string(20) not null unique
+  name: string(100) not null default N'new'
+  created: datetime(3) not null default sysdatetime()

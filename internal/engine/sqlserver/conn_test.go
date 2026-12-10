@@ -2,12 +2,15 @@ package sqlserver
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/amffz9/schemadiff/internal/model"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // testConn connects to the test server, or skips the test when none is set up.
@@ -88,7 +91,7 @@ func testDatabase(t *testing.T, c *Conn, name string, statements ...string) mode
 	ctx := context.Background()
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+		if err := execRetry(ctx, c.db, query, args...); err != nil {
 			t.Fatalf("%v\n%s", err, query)
 		}
 	}
@@ -107,4 +110,19 @@ func testDatabase(t *testing.T, c *Conn, name string, statements ...string) mode
 		t.Fatal(err)
 	}
 	return db
+}
+
+// execRetry runs a statement, running it again when SQL Server picks it as a deadlock victim.
+// Test packages run at the same time, and creating and dropping databases at once can deadlock.
+func execRetry(ctx context.Context, db *sql.DB, query string, args ...any) error {
+	var err error
+	for range 5 {
+		_, err = db.ExecContext(ctx, query, args...)
+		var me mssql.Error
+		if !errors.As(err, &me) || me.Number != 1205 {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return err
 }

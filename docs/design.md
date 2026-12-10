@@ -421,6 +421,7 @@ setup scripts stop hand-kept copies drifting.
    test server as `schemadiff conntest`; the runs on the real servers are next.
 1. **v0.1, SQL Server snapshot.** `snapshot` in the final format, written the same way every time,
    plus the SQL Server type test. Two snapshot folders can already be compared with `git diff`.
+   Done: `schemadiff snapshot`, tested end to end against the test server.
 2. **v0.2, diff and written schema.** `diff` between any two sources, `check`, scope, ignore patterns
    and the permission check.
 3. **v0.3, CREATE output.** `sql` for new tables on SQL Server, so a project can generate its setup

@@ -21,6 +21,8 @@ const (
 )
 
 const usage = `Usage:
+  schemadiff snapshot CONNECTION --out DIR [--db NAME]...
+                                    write the structure of a connection's databases as YAML
   schemadiff conntest CONNECTION    connect and list the databases the login can see
 
 A connection is a name from schemadiff.yaml in the current folder or from your logins file.
@@ -36,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	switch args[0] {
+	case "snapshot":
+		return snapshot(args[1:], stdout, stderr)
 	case "conntest":
 		return connTest(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -54,7 +58,7 @@ func connTest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return exitError
 	}
-	dsn, err := connectionString(args[0])
+	_, target, err := loadTarget(args[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
@@ -63,36 +67,38 @@ func connTest(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := printConnTest(ctx, dsn, stdout); err != nil {
+	if err := printConnTest(ctx, dsn(target), stdout); err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
 	return exitOK
 }
 
-// connectionString finds the named connection in the project config and the user's logins.
-func connectionString(name string) (string, error) {
+// loadTarget reads the project config and the user's logins, and finds the named connection.
+func loadTarget(name string) (config.Config, config.Target, error) {
 	cfg, err := config.Load(config.FileName)
 	if err != nil {
-		return "", err
+		return cfg, config.Target{}, err
 	}
 	loginsPath, err := config.LoginsPath()
 	if err != nil {
-		return "", err
+		return cfg, config.Target{}, err
 	}
 	logins, err := config.LoadLogins(loginsPath)
 	if err != nil {
-		return "", err
+		return cfg, config.Target{}, err
 	}
 	t, err := config.Resolve(cfg, logins, loginsPath, name)
-	if err != nil {
-		return "", err
-	}
+	return cfg, t, err
+}
+
+// dsn is the connection string for a target.
+func dsn(t config.Target) string {
 	if t.DSN != "" {
-		return t.DSN, nil
+		return t.DSN
 	}
 	l := t.Login
-	return sqlserver.ConnectionString(l.Server, l.User, l.Password, l.Encrypt, l.TrustServerCertificate), nil
+	return sqlserver.ConnectionString(l.Server, l.User, l.Password, l.Encrypt, l.TrustServerCertificate)
 }
 
 func printConnTest(ctx context.Context, dsn string, w io.Writer) error {
