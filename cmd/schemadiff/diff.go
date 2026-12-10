@@ -56,7 +56,7 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	sides := make([]*source, 2)
 	for i, arg := range pos {
 		if isFolder(arg) {
-			if sides[i], err = loadFolder(arg); err != nil {
+			if sides[i], err = loadFolder(arg, stderr); err != nil {
 				fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 				return exitError
 			}
@@ -182,7 +182,8 @@ func isFolder(arg string) bool {
 	return err == nil
 }
 
-func loadFolder(dir string) (*source, error) {
+// loadFolder reads a folder, refusing one with errors; warnings go to stderr.
+func loadFolder(dir string, stderr io.Writer) (*source, error) {
 	f, problems, err := schemafile.ReadFolder(dir)
 	if err != nil {
 		return nil, err
@@ -191,6 +192,9 @@ func loadFolder(dir string) (*source, error) {
 		if !p.Warning {
 			return nil, fmt.Errorf("%s has errors; run schemadiff check %s", dir, dir)
 		}
+	}
+	for _, p := range problems {
+		fmt.Fprintf(stderr, "warning: %s: %s\n", filepath.Join(dir, p.File), p.Msg)
 	}
 	s := &source{label: dir, dbs: map[string]model.Database{}, written: f.Manifest.Snapshot == nil}
 	for _, db := range f.Databases {

@@ -37,7 +37,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	chosen := append([]string(nil), dbs...)
 	load := func(arg string) (*source, error) {
 		if isFolder(arg) {
-			s, err := loadFolder(arg)
+			s, err := loadFolder(arg, stderr)
 			if err == nil && len(dbs) == 0 {
 				for name := range s.dbs {
 					dbs = append(dbs, name)

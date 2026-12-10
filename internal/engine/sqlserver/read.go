@@ -204,8 +204,15 @@ func (r *reader) readColumns(ctx context.Context) error {
 		}
 		col.Type, err = yamlType(ct)
 		if err != nil {
+			// Keep the column, so its keys and indexes still name a column the table has, under
+			// its type's own name, and say the type is not understood.
 			t.Unsupported = append(t.Unsupported, fmt.Sprintf("column %s: %v", col.Name, err))
-			return nil
+			col.Type = "sqlserver:" + strings.Map(func(r rune) rune {
+				if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+					return r
+				}
+				return '_'
+			}, strings.ToLower(ct.Name))
 		}
 		for _, f := range []struct {
 			on   bool

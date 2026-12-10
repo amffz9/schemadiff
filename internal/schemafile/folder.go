@@ -96,6 +96,9 @@ func ReadFolder(dir string) (Folder, []Problem, error) {
 			return nil
 		}
 		if rel == ManifestName || !strings.HasSuffix(rel, ".yaml") {
+			if ext := strings.ToLower(filepath.Ext(rel)); rel != ManifestName && (ext == ".yml" || ext == ".yaml") {
+				add(rel, true, "table files end in .yaml, so it is not read")
+			}
 			return nil
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
