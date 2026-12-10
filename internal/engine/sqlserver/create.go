@@ -7,58 +7,59 @@ import (
 
 	"github.com/amffz9/schemadiff/internal/diff"
 	"github.com/amffz9/schemadiff/internal/model"
+	"github.com/amffz9/schemadiff/internal/sqlscript"
+)
+
+// Short names for the helpers nearly every statement uses.
+var (
+	words     = sqlscript.Words
+	when      = sqlscript.If
+	sqlString = sqlscript.String
 )
 
 // CreateScript returns the SQL that creates the tables: a CREATE TABLE for each, with its keys
 // and checks, then its indexes, then every foreign key once all the tables exist. Warnings name
 // each choice it had to make, such as the size of a type written without one.
 func CreateScript(tables []model.Table) (string, []string) {
-	var b strings.Builder
-	var warnings []string
-	warn := func(t model.Table, format string, args ...any) {
-		warnings = append(warnings, qualified(t)+": "+fmt.Sprintf(format, args...))
-	}
+	var s sqlscript.Script
 
 	schemas := map[string]bool{}
 	for _, t := range tables {
 		if t.Schema != "" && t.Schema != "dbo" && !schemas[t.Schema] {
 			schemas[t.Schema] = true
-			fmt.Fprintf(&b, "IF SCHEMA_ID(N'%s') IS NULL EXEC(N'CREATE SCHEMA %s');\n\n",
-				strings.ReplaceAll(t.Schema, "'", "''"), strings.ReplaceAll(quoteName(t.Schema), "'", "''"))
+			s.Statement("IF SCHEMA_ID(N'%s') IS NULL EXEC(N'CREATE SCHEMA %s')", sqlString(t.Schema), sqlString(quoteName(t.Schema)))
+			s.Blank()
 		}
 	}
 
 	for _, t := range tables {
+		table := qualified(t)
 		for _, u := range t.Unsupported {
-			fmt.Fprintf(&b, "-- %s: not created: %s\n", qualified(t), u)
+			s.Comment("%s: not created: %s", table, u)
 		}
 		var lines []string
 		for _, c := range t.Columns {
 			line, err := columnSQL(c)
 			if err != nil {
-				warn(t, "column %s: %v", c.Name, err)
+				s.Warn(table, "column %s: %v", c.Name, err)
 				line = fmt.Sprintf("%s /* %v */", quoteName(c.Name), err)
 			}
 			lines = append(lines, line)
 		}
 		if pk := t.PrimaryKey; pk != nil {
-			lines = append(lines, constraint(pk.Name)+"PRIMARY KEY "+clustered(pk.Clustered)+" "+columnList(pk.Columns))
+			lines = append(lines, words(constraint(pk.Name), "PRIMARY KEY", clustered(pk.Clustered), columnList(pk.Columns)))
 		}
 		for _, u := range t.Uniques {
-			lines = append(lines, constraint(u.Name)+"UNIQUE "+clustered(u.Clustered)+" "+columnList(u.Columns))
+			lines = append(lines, words(constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
 		}
 		for _, ck := range t.Checks {
-			lines = append(lines, constraint(ck.Name)+"CHECK ("+ck.Expression+")")
+			lines = append(lines, words(constraint(ck.Name), "CHECK ("+ck.Expression+")"))
 		}
-		fmt.Fprintf(&b, "CREATE TABLE %s (\n    %s\n);\n", qualified(t), strings.Join(lines, ",\n    "))
+		s.Statement("CREATE TABLE %s (\n    %s\n)", table, strings.Join(lines, ",\n    "))
 
 		for _, ck := range t.Checks {
 			if ck.Disabled {
-				if ck.Name.Name == "" || ck.Name.Generated {
-					warn(t, "a disabled check without a name is created enabled")
-					continue
-				}
-				fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(ck.Name.Name))
+				disable(&s, t, "check", ck.Name, "created")
 			}
 		}
 		used := map[string]bool{}
@@ -68,37 +69,49 @@ func CreateScript(tables []model.Table) (string, []string) {
 		for _, ix := range t.Indexes {
 			name := ix.Name
 			if name == "" {
-				var cols []string
-				for _, c := range ix.Columns {
-					cols = append(cols, c.Name)
-				}
-				base := "IX_" + t.Name + "_" + strings.Join(cols, "_")
-				name = base
-				for n := 2; used[strings.ToLower(name)]; n++ {
-					name = fmt.Sprintf("%s_%d", base, n)
-				}
-				used[strings.ToLower(name)] = true
-				warn(t, "an index without a name is created as %s", name)
+				name = indexName(t, ix, used)
+				s.Warn(table, "an index without a name is created as %s", name)
 			}
-			b.WriteString(indexSQL(t, ix, name) + ";\n")
+			s.Statement("%s", indexSQL(t, ix, name))
 		}
-		b.WriteString("\n")
+		s.Blank()
 	}
 
 	for _, t := range tables {
 		for _, fk := range t.ForeignKeys {
-			stmt := fkSQL(t, fk)
-			b.WriteString(stmt + ";\n")
+			s.Statement("%s", fkSQL(t, fk))
 			if fk.Disabled {
-				if fk.Name.Name == "" || fk.Name.Generated {
-					warn(t, "a disabled foreign key without a name is created enabled")
-					continue
-				}
-				fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(fk.Name.Name))
+				disable(&s, t, "foreign key", fk.Name, "created")
 			}
 		}
 	}
-	return b.String(), warnings
+	return s.Result()
+}
+
+// indexName makes up a name for an index that has none, IX_Table_columns, that no other index of
+// the table uses, and records it as used.
+func indexName(t model.Table, ix model.Index, used map[string]bool) string {
+	var cols []string
+	for _, c := range ix.Columns {
+		cols = append(cols, c.Name)
+	}
+	base := "IX_" + t.Name + "_" + strings.Join(cols, "_")
+	name := base
+	for n := 2; used[strings.ToLower(name)]; n++ {
+		name = fmt.Sprintf("%s_%d", base, n)
+	}
+	used[strings.ToLower(name)] = true
+	return name
+}
+
+// disable switches off a check or foreign key just added. That needs its name; without one it
+// stays on, with a warning.
+func disable(s *sqlscript.Script, t model.Table, what string, n model.Name, verb string) {
+	if n.Name == "" || n.Generated {
+		s.Warn(qualified(t), "a disabled %s without a name is %s enabled", what, verb)
+		return
+	}
+	s.Statement("ALTER TABLE %s NOCHECK CONSTRAINT %s", qualified(t), quoteName(n.Name))
 }
 
 func qualified(t model.Table) string {
@@ -109,11 +122,7 @@ func qualified(t model.Table) string {
 }
 
 func columnList(cols []string) string {
-	var q []string
-	for _, c := range cols {
-		q = append(q, quoteName(c))
-	}
-	return "(" + strings.Join(q, ", ") + ")"
+	return sqlscript.List(cols, quoteName)
 }
 
 func clustered(on bool) string {
@@ -128,40 +137,35 @@ func constraint(n model.Name) string {
 	if n.Name == "" || n.Generated {
 		return ""
 	}
-	return "CONSTRAINT " + quoteName(n.Name) + " "
+	return "CONSTRAINT " + quoteName(n.Name)
+}
+
+func nullability(nullable bool) string {
+	if nullable {
+		return "NULL"
+	}
+	return "NOT NULL"
 }
 
 func columnSQL(c model.Column) (string, error) {
 	if c.Computed != "" {
-		s := quoteName(c.Name) + " AS (" + c.Computed + ")"
-		if c.Persisted {
-			s += " PERSISTED"
-			if !c.Nullable {
-				s += " NOT NULL"
-			}
-		}
-		return s, nil
+		return words(quoteName(c.Name), "AS ("+c.Computed+")",
+			when(c.Persisted, "PERSISTED"), when(c.Persisted && !c.Nullable, "NOT NULL")), nil
 	}
 	typ, err := sqlType(c.Type)
 	if err != nil {
 		return "", err
 	}
-	s := quoteName(c.Name) + " " + typ
-	if c.Collation != "" {
-		s += " COLLATE " + c.Collation
-	}
+	identity := ""
 	if id := c.Identity; id != nil {
-		s += fmt.Sprintf(" IDENTITY(%s,%s)", id.Seed, id.Increment)
+		identity = fmt.Sprintf("IDENTITY(%s,%s)", id.Seed, id.Increment)
 	}
-	if c.Nullable {
-		s += " NULL"
-	} else {
-		s += " NOT NULL"
-	}
-	if c.Default != "" {
-		s += " DEFAULT (" + defaultSQL(c.Default, typ) + ")"
-	}
-	return s, nil
+	return words(quoteName(c.Name), typ,
+		when(c.Collation != "", "COLLATE "+c.Collation),
+		identity,
+		nullability(c.Nullable),
+		when(c.Default != "", "DEFAULT ("+defaultSQL(c.Default, typ)+")"),
+	), nil
 }
 
 // defaultSQL turns the format's portable words into SQL Server's: now becomes the current time
@@ -248,41 +252,37 @@ func sqlType(yamlType string) (string, error) {
 func indexSQL(t model.Table, ix model.Index, name string) string {
 	var cols []string
 	for _, c := range ix.Columns {
-		if c.Descending {
-			cols = append(cols, quoteName(c.Name)+" DESC")
-		} else {
-			cols = append(cols, quoteName(c.Name))
-		}
+		cols = append(cols, words(quoteName(c.Name), when(c.Descending, "DESC")))
 	}
-	stmt := "CREATE "
-	if ix.Unique {
-		stmt += "UNIQUE "
-	}
-	stmt += clustered(ix.Clustered) + " INDEX " + quoteName(name) + " ON " + qualified(t) +
-		" (" + strings.Join(cols, ", ") + ")"
-	if len(ix.Include) > 0 {
-		stmt += " INCLUDE " + columnList(ix.Include)
-	}
-	if ix.Filter != "" {
-		stmt += " WHERE " + ix.Filter
-	}
-	return stmt
+	return words("CREATE", when(ix.Unique, "UNIQUE"), clustered(ix.Clustered), "INDEX", quoteName(name),
+		"ON", qualified(t), "("+strings.Join(cols, ", ")+")",
+		when(len(ix.Include) > 0, "INCLUDE "+columnList(ix.Include)),
+		when(ix.Filter != "", "WHERE "+ix.Filter))
 }
 
-// AlterScript writes the steps that bring an existing table in line: renames, ADD for new
-// columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left
-// to a person.
+// dropDefault drops a column's default, whatever the database named it: a snapshot does not keep
+// the name, so the statement looks it up when it runs. %[1]s is the table and %[2]s the column,
+// each escaped for a string literal.
+var dropDefault = strings.Join([]string{
+	"DECLARE @n sysname = (SELECT d.name FROM sys.default_constraints d",
+	"JOIN sys.columns c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id",
+	"WHERE d.parent_object_id = OBJECT_ID(N'%[1]s') AND c.name = N'%[2]s');",
+	"DECLARE @drop nvarchar(max) = N'ALTER TABLE %[1]s DROP CONSTRAINT ' + QUOTENAME(@n);",
+	"IF @n IS NOT NULL EXEC(@drop);",
+}, " ")
+
+// AlterScript writes the steps that bring an existing table in line, in an order where each
+// finds what it needs: renames, new and changed columns, defaults, indexes, unique keys and
+// checks, then foreign keys, then a -- manual: comment for each difference left to a person.
 func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []string) {
-	var b strings.Builder
-	var warnings []string
-	renames, addColumns, alterColumns, addIndexes, addForeignKeys := p.Renames, p.AddColumns, p.AlterColumns, p.AddIndexes, p.AddForeignKeys
-	for _, r := range renames {
-		old := strings.ReplaceAll(qualified(t)+"."+quoteName(r[0]), "'", "''")
-		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'COLUMN';\n", old, strings.ReplaceAll(r[1], "'", "''"))
+	var s sqlscript.Script
+	table := qualified(t)
+	for _, r := range p.Renames {
+		s.Statement("EXEC sp_rename N'%s', N'%s', N'COLUMN'", sqlString(table+"."+quoteName(r[0])), sqlString(r[1]))
 	}
 	for _, r := range p.RenameObjects {
 		if r.Kind == "index" {
-			fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'INDEX';\n", sqlString(qualified(t)+"."+quoteName(r.From)), sqlString(r.To))
+			s.Statement("EXEC sp_rename N'%s', N'%s', N'INDEX'", sqlString(table+"."+quoteName(r.From)), sqlString(r.To))
 			continue
 		}
 		// Keys and constraints are objects of the table's schema.
@@ -290,102 +290,82 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		if t.Schema != "" {
 			old = quoteName(t.Schema) + "." + old
 		}
-		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'OBJECT';\n", sqlString(old), sqlString(r.To))
+		s.Statement("EXEC sp_rename N'%s', N'%s', N'OBJECT'", sqlString(old), sqlString(r.To))
 	}
-	for _, c := range addColumns {
+	for _, c := range p.AddColumns {
 		line, err := columnSQL(c)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: column %s: %v", qualified(t), c.Name, err))
-			fmt.Fprintf(&b, "-- manual: %s: add column %s: %v\n", qualified(t), c.Name, err)
+			s.Warn(table, "column %s: %v", c.Name, err)
+			s.Manual(table, "add column %s: %v", c.Name, err)
 			continue
 		}
 		if !c.Nullable && c.Default == "" && c.Identity == nil && c.Computed == "" {
-			warnings = append(warnings, fmt.Sprintf("%s: column %s is not null without a default, so adding it fails if the table has rows", qualified(t), c.Name))
+			s.Warn(table, "column %s is not null without a default, so adding it fails if the table has rows", c.Name)
 		}
-		fmt.Fprintf(&b, "ALTER TABLE %s ADD %s;\n", qualified(t), line)
+		s.Statement("ALTER TABLE %s ADD %s", table, line)
 	}
-	for _, c := range alterColumns {
+	for _, c := range p.AlterColumns {
 		line, err := columnSQL(c)
 		if err != nil {
-			fmt.Fprintf(&b, "-- manual: %s: change column %s: %v\n", qualified(t), c.Name, err)
+			s.Manual(table, "change column %s: %v", c.Name, err)
 			continue
 		}
-		fmt.Fprintf(&b, "ALTER TABLE %s ALTER COLUMN %s;\n", qualified(t), line)
+		s.Statement("ALTER TABLE %s ALTER COLUMN %s", table, line)
 	}
 	for _, c := range p.SetDefaults {
-		// A default is a constraint whose name the database usually made up and a snapshot does
-		// not keep, so the script looks it up when it runs.
-		lookup := "DECLARE @n sysname = (SELECT d.name FROM sys.default_constraints d " +
-			"JOIN sys.columns c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id " +
-			"WHERE d.parent_object_id = OBJECT_ID(N'" + sqlString(qualified(t)) + "') AND c.name = N'" + sqlString(c.Name) + "'); " +
-			"DECLARE @drop nvarchar(max) = N'ALTER TABLE " + sqlString(qualified(t)) + " DROP CONSTRAINT ' + QUOTENAME(@n); " +
-			"IF @n IS NOT NULL EXEC(@drop);"
-		fmt.Fprintf(&b, "EXEC(N'%s');\n", sqlString(lookup))
+		lookup := fmt.Sprintf(dropDefault, sqlString(table), sqlString(c.Name))
+		s.Statement("EXEC(N'%s')", sqlString(lookup))
 		if c.Default != "" {
 			typ, _ := sqlType(c.Type)
-			fmt.Fprintf(&b, "ALTER TABLE %s ADD DEFAULT (%s) FOR %s;\n", qualified(t), defaultSQL(c.Default, typ), quoteName(c.Name))
+			s.Statement("ALTER TABLE %s ADD DEFAULT (%s) FOR %s", table, defaultSQL(c.Default, typ), quoteName(c.Name))
 		}
 	}
-	for _, ix := range addIndexes {
-		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
+	for _, ix := range p.AddIndexes {
+		s.Statement("%s", indexSQL(t, ix, ix.Name))
 	}
 	for _, ix := range p.ChangeIndexes {
-		b.WriteString(indexSQL(t, ix, ix.Name) + " WITH (DROP_EXISTING = ON);\n")
-	}
-	// A disabled constraint is added without checking the rows, then switched off; it needs a
-	// name for that.
-	disable := func(what string, n model.Name) {
-		if n.Name == "" || n.Generated {
-			warnings = append(warnings, fmt.Sprintf("%s: a disabled %s without a name is added enabled", qualified(t), what))
-			return
-		}
-		fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(n.Name))
+		s.Statement("%s WITH (DROP_EXISTING = ON)", indexSQL(t, ix, ix.Name))
 	}
 	for _, u := range p.AddUniques {
-		b.WriteString("ALTER TABLE " + qualified(t) + " ADD " + constraint(u.Name) + "UNIQUE " + clustered(u.Clustered) + " " + columnList(u.Columns) + ";\n")
+		s.Statement("%s", words("ALTER TABLE", table, "ADD", constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
 	}
+	// A disabled check is added without checking the rows, then switched off.
 	for _, ck := range p.AddChecks {
-		nocheck := ""
+		s.Statement("%s", words("ALTER TABLE", table, when(ck.Disabled, "WITH NOCHECK"), "ADD", constraint(ck.Name), "CHECK ("+ck.Expression+")"))
 		if ck.Disabled {
-			nocheck = " WITH NOCHECK"
-		}
-		b.WriteString("ALTER TABLE " + qualified(t) + nocheck + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")" + ";\n")
-		if ck.Disabled {
-			disable("check", ck.Name)
+			disable(&s, t, "check", ck.Name, "added")
 		}
 	}
 	// Foreign keys last, as one may need a unique constraint added above.
-	for _, fk := range addForeignKeys {
-		b.WriteString(fkSQL(t, fk) + ";\n")
+	for _, fk := range p.AddForeignKeys {
+		s.Statement("%s", fkSQL(t, fk))
 		if fk.Disabled {
-			disable("foreign key", fk.Name)
+			disable(&s, t, "foreign key", fk.Name, "added")
 		}
 	}
 	for _, m := range manual {
-		fmt.Fprintf(&b, "-- manual: %s: %s\n", qualified(t), m)
+		s.Manual(table, "%s", m)
 	}
-	return b.String(), warnings
+	return s.Result()
 }
 
-// fkSQL writes the ALTER TABLE statement that adds a foreign key.
+// fkSQL writes the ALTER TABLE statement that adds a foreign key. A disabled one is added
+// without checking the rows.
 func fkSQL(t model.Table, fk model.ForeignKey) string {
 	ref := model.Table{Schema: fk.RefSchema, Name: fk.RefTable}
-	stmt := "ALTER TABLE " + qualified(t)
-	if fk.Disabled {
-		stmt += " WITH NOCHECK"
-	}
-	stmt += " ADD " + constraint(fk.Name) + "FOREIGN KEY " + columnList(fk.Columns) +
-		" REFERENCES " + qualified(ref) + " " + columnList(fk.RefColumns)
-	if fk.OnDelete != "" && fk.OnDelete != "no action" {
-		stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
-	}
-	if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
-		stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
-	}
-	return stmt
+	return words("ALTER TABLE", qualified(t), when(fk.Disabled, "WITH NOCHECK"),
+		"ADD", constraint(fk.Name), "FOREIGN KEY", columnList(fk.Columns),
+		"REFERENCES", qualified(ref), columnList(fk.RefColumns),
+		referential("ON DELETE", fk.OnDelete), referential("ON UPDATE", fk.OnUpdate))
 }
 
-// sqlString escapes text for a SQL string literal.
-func sqlString(s string) string {
-	return strings.ReplaceAll(s, "'", "''")
+// referential writes a foreign key's ON DELETE or ON UPDATE clause, or nothing for no action.
+func referential(clause, what string) string {
+	return when(what != "" && what != "no action", clause+" "+strings.ToUpper(what))
+}
+
+// WrapScript makes a database's script all or nothing: SQL Server can undo every statement the
+// script holds, so it runs in one transaction.
+func WrapScript(script string) string {
+	return "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n\n" + script + "\nCOMMIT TRANSACTION;\n"
 }

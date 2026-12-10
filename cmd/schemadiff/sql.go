@@ -12,6 +12,7 @@ import (
 	"github.com/amffz9/schemadiff/internal/engine/mysql"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 	"github.com/amffz9/schemadiff/internal/model"
+	"github.com/amffz9/schemadiff/internal/sqlscript"
 )
 
 // sqlCmd prints the SQL that creates a source's tables, for a person to review and run; nothing
@@ -75,11 +76,11 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		*engine = engines[0]
 	}
-	createScript, alterScript := sqlserver.CreateScript, sqlserver.AlterScript
+	createScript, alterScript, wrapScript := sqlserver.CreateScript, sqlserver.AlterScript, sqlserver.WrapScript
 	switch *engine {
 	case "sqlserver":
 	case "mysql":
-		createScript, alterScript = mysql.CreateScript, mysql.AlterScript
+		createScript, alterScript, wrapScript = mysql.CreateScript, mysql.AlterScript, mysql.WrapScript
 	default:
 		fmt.Fprintf(stderr, "schemadiff: no SQL for engine %q; choose sqlserver or mysql\n", *engine)
 		return exitError
@@ -141,7 +142,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 				}
 				for _, t := range filter.Apply(target.dbs[name]).Tables {
 					if !wanted[t.Schema+"."+t.Name] {
-						fmt.Fprintf(&b, "-- manual: table %s only in %s\n", strings.TrimPrefix(t.Schema+"."+t.Name, "."), target.label)
+						fmt.Fprintf(&b, "%s table %s only in %s\n", sqlscript.ManualPrefix, strings.TrimPrefix(t.Schema+"."+t.Name, "."), target.label)
 					}
 				}
 			}
@@ -157,15 +158,14 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		script := b.String()
 		statements := false
 		for _, line := range strings.Split(script, "\n") {
-			if strings.HasPrefix(line, "-- manual:") {
+			if strings.HasPrefix(line, sqlscript.ManualPrefix) {
 				manualSteps++
 			} else if line != "" && !strings.HasPrefix(line, "--") {
 				statements = true
 			}
 		}
-		if statements && *engine == "sqlserver" {
-			// SQL Server can undo every one of these statements, so the script is all or nothing.
-			script = "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n\n" + script + "\nCOMMIT TRANSACTION;\n"
+		if statements {
+			script = wrapScript(script)
 		}
 		if script != "" {
 			fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, script)
@@ -175,7 +175,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if manualSteps > 0 {
-		fmt.Fprintf(stderr, "%d differences need a person; they are the -- manual: lines.\n", manualSteps)
+		fmt.Fprintf(stderr, "%d differences need a person; they are the %s lines.\n", manualSteps, sqlscript.ManualPrefix)
 	}
 	return exitOK
 }

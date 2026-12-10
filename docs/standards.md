@@ -75,6 +75,18 @@ internal/...          one package per part of the design: config, YAML format, d
   quoted with the engine's identifier quoting function, and that function has its own test.
 - Every query runs with a context that has a timeout.
 
+## Writing SQL
+
+- Scripts are built with `internal/sqlscript`. A statement with a fixed shape is one format string,
+  `s.Statement("ALTER TABLE %s ADD %s", table, column)`. A statement with optional clauses is one
+  `Words(...)` call that lists its parts in SQL order, with `If(cond, text)` for each optional one.
+  Don't build statements with `+=` chains.
+- Names go through the engine's quote function and text inside string literals through
+  `sqlscript.String`, at the point where they enter the SQL, never earlier.
+- A statement too long for one line, such as a lookup that runs inside `EXEC`, is a named variable
+  built from its lines, with a comment that says what each placeholder holds.
+- A line left to a person starts with `sqlscript.ManualPrefix`; write it with `Script.Manual`.
+
 ## Tests
 
 - Use the standard `testing` package with table-driven tests. No assertion library.
