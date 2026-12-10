@@ -198,7 +198,11 @@ func columnSQL(c model.Column) (string, error) {
 // defaultSQL turns the format's portable words into SQL Server's: now becomes the current time
 // in the column's own type, and true and false become 1 and 0.
 func defaultSQL(expr, typ string) string {
-	switch strings.ToLower(strings.TrimSpace(expr)) {
+	e := strings.ToLower(strings.TrimSpace(expr))
+	if currentTime.MatchString(e) {
+		e = "now"
+	}
+	switch e {
 	case "now":
 		if strings.HasPrefix(typ, "datetimeoffset") {
 			return "sysdatetimeoffset()"
@@ -214,6 +218,9 @@ func defaultSQL(expr, typ string) string {
 	}
 	return expr
 }
+
+// currentTime matches other engines' spellings of the current time, which SQL Server lacks.
+var currentTime = regexp.MustCompile(`^(current_timestamp\([0-6]?\)|now\([0-6]?\))$`)
 
 var typeRE = regexp.MustCompile(`^([a-z_0-9]+:)?([a-z_0-9]+)(\(([^()]*)\))?$`)
 

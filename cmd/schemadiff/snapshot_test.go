@@ -75,7 +75,7 @@ func TestSnapshotCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
 	for _, s := range []string{
 		"DROP DATABASE IF EXISTS SnapTest",

@@ -26,7 +26,7 @@ func TestMySQLCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	for _, s := range []string{
 		"DROP DATABASE IF EXISTS ShopTest",
 		"CREATE DATABASE ShopTest CHARACTER SET utf8mb4",

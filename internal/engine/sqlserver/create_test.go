@@ -52,6 +52,9 @@ func TestCreateScriptWarnings(t *testing.T) {
 
 func TestDefaultNow(t *testing.T) {
 	for typ, want := range map[string]string{"datetime2(7)": "sysdatetime()", "datetimeoffset(7)": "sysdatetimeoffset()", "datetime": "getdate()"} {
+		if got := defaultSQL("CURRENT_TIMESTAMP(3)", typ); got != want {
+			t.Errorf("CURRENT_TIMESTAMP(3) on %s = %s, want %s", typ, got, want)
+		}
 		if got := defaultSQL("now", typ); got != want {
 			t.Errorf("now on %s = %s, want %s", typ, got, want)
 		}

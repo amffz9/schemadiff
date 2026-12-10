@@ -165,7 +165,11 @@ var literal = regexp.MustCompile(`^('([^']|'')*'|-?[0-9.]+|null)$`)
 // MySQL requires.
 func defaultSQL(expr, typ string) string {
 	e := strings.TrimSpace(expr)
-	switch strings.ToLower(e) {
+	lower := strings.ToLower(strings.Trim(e, "()"))
+	if lower == "getdate" || lower == "sysdatetime" || lower == "sysdatetimeoffset" || lower == "now" {
+		lower = "now"
+	}
+	switch lower {
 	case "now":
 		if open := strings.Index(typ, "("); open > 0 {
 			return "CURRENT_TIMESTAMP" + typ[open:]
