@@ -44,4 +44,14 @@ schemadiff check schema/                     # problems in a written schema
 schemadiff sql schema/ dev                   # CREATE statements for the tables dev lacks
 ```
 
+`diff` exits 0 when nothing differs, 1 when something does and 2 on an error, so a script or CI job
+can act on it. Useful options:
+
+- `--format json` for a report another program reads.
+- `--ignore-names` to compare keys, indexes and constraints by definition alone.
+- `--strict-order` to count a different column order as a difference rather than a note.
+- `--db`, `--schema` and `--table` to narrow one run; `ignore:` in `schemadiff.yaml` to leave noise
+  out every time.
+- `--extras` to list the tables a written schema does not declare.
+
 The login needs `VIEW DEFINITION` in each database it reads, and nothing more.

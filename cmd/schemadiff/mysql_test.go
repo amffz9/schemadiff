@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,5 +87,19 @@ func TestMySQLCommands(t *testing.T) {
 	out := runOK(exitFound, "diff", "snap", "shop")
 	if want := "ShopTest.Customers: column name type: string(100) in snap, string(120) in shop"; !strings.Contains(out, want) {
 		t.Errorf("want %q in:\n%s", want, out)
+	}
+	var report struct {
+		A, B        string
+		Differences []struct{ Database, Table, What, A, B string }
+	}
+	if err := json.Unmarshal([]byte(runOK(exitFound, "diff", "snap", "shop", "--format", "json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Differences) != 1 || report.A != "snap" || report.B != "shop" {
+		t.Fatalf("json report: %+v", report)
+	}
+	if d := report.Differences[0]; d.Database != "ShopTest" || d.Table != "Customers" || d.What != "column name type" ||
+		d.A != "string(100)" || d.B != "string(120)" {
+		t.Errorf("json difference: %+v", d)
 	}
 }
