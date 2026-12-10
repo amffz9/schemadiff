@@ -420,8 +420,10 @@ schemadiff needs a login that can see structure and nothing else, and it only ev
 - **SQL Server:** `VIEW DEFINITION` in each database, plus a way into each database: a user in it, or
   `CONNECT ANY DATABASE` on the server. `VIEW ANY DEFINITION` alone does not let a login into a
   database. No `SELECT`.
-- **MySQL:** `REFERENCES` on each database is expected to show tables without allowing row reads,
-  and `SHOW VIEW` adds view definitions. To be tested.
+- **MySQL:** `REFERENCES` on each database shows every table, column, key, index and check without
+  allowing row reads or writes (tested on MySQL 8.4), and `SHOW VIEW` adds view definitions. Grant it
+  on the database (`GRANT REFERENCES ON db.* TO ...`), not on single tables: MySQL shows a login only
+  the tables it holds some privilege on, so a narrower grant gives a snapshot with tables missing.
 - **Checked first:** catalog views return nothing, not an error, when a permission is missing.
   schemadiff checks its permissions in each database before reading and stops with exit code 2 if
   they fall short, so a weak login cannot look like a clean match.
@@ -491,7 +493,8 @@ Open:
 - [ ] License for the public release. MIT is the likely choice; both drivers allow it.
 - [ ] Windows authentication on Linux and macOS: NTLM only, or Kerberos too? The connection test
       decides.
-- [ ] Does `REFERENCES` give MySQL a structure-only login? Test it on a dev server.
+- [x] Does `REFERENCES` give MySQL a structure-only login? Answered: yes, on MySQL 8.4 (see
+      Permissions).
 
 ## Later idea: switching the database with the git branch
 
