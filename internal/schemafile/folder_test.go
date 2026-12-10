@@ -58,6 +58,8 @@ func TestReadFolderProblems(t *testing.T) {
 		"Sales/dbo/Bad.yaml":   "table: Bad\ncolumns:\n  id: int primary\n",
 		"stray.yaml":           "table: Stray\n",
 		"Sales/dbo/Short.yml":  "table: Short\n",
+		"Sales/dbo/Moved.yaml": "table: Moved\ncolumns:\n  id: int\n  a: {type: int, was: id}\n" +
+			"  b: {type: int, was: old}\n  c: {type: int, was: old}\n",
 	})
 	f, problems, err := ReadFolder(dir)
 	if err != nil {
@@ -70,6 +72,8 @@ func TestReadFolderProblems(t *testing.T) {
 	all := strings.Join(lines, "\n")
 	for _, want := range []string{
 		`Sales/dbo/Orders.yaml: error: column total: unknown type "mony"`,
+		"Sales/dbo/Moved.yaml: error: column a: was: id names a column the table still has",
+		"Sales/dbo/Moved.yaml: error: columns b and c both say was: old",
 		"Sales/dbo/Short.yml: warning: table files end in .yaml, so it is not read",
 		"Sales/dbo/Orders.yaml: error: index IX_Orders names column placed",
 		"Sales/dbo/Orders.yaml: error: a foreign key references Customers.number",

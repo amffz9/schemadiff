@@ -332,14 +332,34 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 	for _, ix := range p.ChangeIndexes {
 		b.WriteString(indexSQL(t, ix, ix.Name) + " WITH (DROP_EXISTING = ON);\n")
 	}
-	for _, fk := range addForeignKeys {
-		b.WriteString(fkSQL(t, fk) + ";\n")
+	// A disabled constraint is added without checking the rows, then switched off; it needs a
+	// name for that.
+	disable := func(what string, n model.Name) {
+		if n.Name == "" || n.Generated {
+			warnings = append(warnings, fmt.Sprintf("%s: a disabled %s without a name is added enabled", qualified(t), what))
+			return
+		}
+		fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(n.Name))
 	}
 	for _, u := range p.AddUniques {
 		b.WriteString("ALTER TABLE " + qualified(t) + " ADD " + constraint(u.Name) + "UNIQUE " + clustered(u.Clustered) + " " + columnList(u.Columns) + ";\n")
 	}
 	for _, ck := range p.AddChecks {
-		b.WriteString("ALTER TABLE " + qualified(t) + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")" + ";\n")
+		nocheck := ""
+		if ck.Disabled {
+			nocheck = " WITH NOCHECK"
+		}
+		b.WriteString("ALTER TABLE " + qualified(t) + nocheck + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")" + ";\n")
+		if ck.Disabled {
+			disable("check", ck.Name)
+		}
+	}
+	// Foreign keys last, as one may need a unique constraint added above.
+	for _, fk := range addForeignKeys {
+		b.WriteString(fkSQL(t, fk) + ";\n")
+		if fk.Disabled {
+			disable("foreign key", fk.Name)
+		}
 	}
 	for _, m := range manual {
 		fmt.Fprintf(&b, "-- manual: %s: %s\n", qualified(t), m)

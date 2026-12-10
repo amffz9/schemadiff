@@ -475,11 +475,17 @@ setup scripts stop hand-kept copies drifting.
    a snapshot does not keep it. An index both sides name with a different definition is rebuilt in
    one statement, unless it changes between clustered and nonclustered. A key, index or constraint
    that matches but has another name is renamed in place; MySQL can rename only indexes and unique
-   keys, so other renames there stay manual. A column written in the long form with `was: old_name`
-   is renamed (`sp_rename` on SQL Server, `RENAME COLUMN` on MySQL) before anything else is
-   compared. A column whose type only widens (a longer string, a bigger decimal, `int` to `bigint`)
-   or that starts allowing nulls is changed in place, when no key, index, check or default depends
-   on it; any other change to a column stays a `-- manual:` line.
+   keys, so other renames there stay manual. Foreign keys come after every other statement, since
+   one may need a table, column or key the script adds. On SQL Server each database's script runs in
+   one transaction, so a statement that fails leaves nothing changed; MySQL commits each statement
+   as it goes. A column with a feature the model does not keep, such as MySQL's ON UPDATE, is never
+   restated, and MySQL restates a character column only with the exact collation a live database
+   reports. A column written in the long form with `was: old_name` is renamed (`sp_rename` on SQL
+   Server, `RENAME COLUMN` on MySQL) before anything else is compared. A column whose type only
+   widens (a longer string, a bigger decimal, `int` to `bigint`) or that starts allowing nulls is
+   changed in place, when no key, index, check, computed column or default depends on it (a
+   fixed-length type never widens, as that pads every value); any other change to a column stays a
+   `-- manual:` line.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git

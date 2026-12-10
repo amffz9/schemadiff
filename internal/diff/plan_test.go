@@ -202,3 +202,112 @@ func TestPlanRenamesObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanItemNamedName(t *testing.T) {
+	// An index called "name" is not a rename: its definition changed, or it is new.
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "name", Type: "string(50)"}, {Name: "code", Type: "int"}},
+		Indexes: []model.Index{{Name: "name", Columns: []model.IndexColumn{{Name: "name"}}}}}
+	desired := current
+	desired.Indexes = []model.Index{
+		{Name: "name", Columns: []model.IndexColumn{{Name: "name"}, {Name: "code"}}},
+	}
+	p := Plan(desired, current, Options{})
+	if len(p.RenameObjects) != 0 || len(p.ChangeIndexes) != 1 || len(p.Manual) != 0 {
+		t.Errorf("changed index: %+v", p)
+	}
+	current.Indexes = nil
+	p = Plan(desired, current, Options{})
+	if len(p.RenameObjects) != 0 || len(p.AddIndexes) != 1 || len(p.Manual) != 0 {
+		t.Errorf("new index: %+v", p)
+	}
+}
+
+func TestPlanRenameReachesExpressions(t *testing.T) {
+	current := model.Table{Name: "T",
+		Columns: []model.Column{{Name: "id", Type: "int"}, {Name: "lo", Type: "decimal(10,2)"}, {Name: "hi", Type: "decimal(10,2)"},
+			{Name: "parent", Type: "int", Nullable: true}},
+		PrimaryKey:  &model.Key{Columns: []string{"id"}},
+		Checks:      []model.Check{{Name: model.Name{Name: "CK_x", Generated: true}, Expression: "([lo]<=[hi])"}},
+		ForeignKeys: []model.ForeignKey{{Columns: []string{"parent"}, RefTable: "T", RefColumns: []string{"id"}}},
+	}
+	desired := model.Table{Name: "T",
+		Columns: []model.Column{{Name: "key", Type: "int", Was: "id"}, {Name: "lo2", Type: "decimal(12,2)", Was: "lo"},
+			{Name: "hi", Type: "decimal(10,2)"}, {Name: "parent", Type: "int", Nullable: true}},
+		PrimaryKey:  &model.Key{Columns: []string{"key"}},
+		Checks:      []model.Check{{Expression: "lo2 <= hi"}},
+		ForeignKeys: []model.ForeignKey{{Columns: []string{"parent"}, RefTable: "T", RefColumns: []string{"key"}}},
+	}
+	p := Plan(desired, current, Options{})
+	if len(p.Renames) != 2 || len(p.AddChecks) != 0 || len(p.AddForeignKeys) != 0 || len(p.AlterColumns) != 0 {
+		t.Errorf("plan = %+v", p)
+	}
+	if len(p.Manual) != 1 || p.Manual[0].Name != "lo2" || p.Manual[0].Attr != "type" {
+		t.Errorf("the widening of a column a check uses should be manual: %+v", p.Manual)
+	}
+}
+
+func TestRenameInExpr(t *testing.T) {
+	for _, c := range [][2]string{
+		{"([Lo]<=[hi])", "([lo2]<=[hi])"},
+		{"`lo` <= hi AND lo > 0", "`lo2` <= hi AND lo2 > 0"},
+		{"low > 0 AND 'lo' <> name", "low > 0 AND 'lo' <> name"},
+		{"upper(\"lo\")", "upper(\"lo2\")"},
+	} {
+		if got := renameInExpr(c[0], "lo", "lo2"); got != c[1] {
+			t.Errorf("renameInExpr(%q) = %q, want %q", c[0], got, c[1])
+		}
+	}
+}
+
+func TestPlanLeavesDependentColumns(t *testing.T) {
+	// A computed column uses code, so widening code is for a person.
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "code", Type: "string(10)"},
+		{Name: "up", Type: "string(10)", Computed: "(upper([code]))"}}}
+	desired := current
+	desired.Columns = []model.Column{{Name: "code", Type: "string(20)"}, current.Columns[1]}
+	if p := Plan(desired, current, Options{}); len(p.AlterColumns) != 0 || len(p.Manual) != 1 {
+		t.Errorf("computed dependency: %+v", p)
+	}
+
+	// A column with a feature the model does not keep is never restated.
+	current = model.Table{Name: "T", Columns: []model.Column{{Name: "u", Type: "datetime", Nullable: true}},
+		Unsupported: []string{"column u: on update current_timestamp"}}
+	desired = model.Table{Name: "T", Columns: []model.Column{{Name: "u", Type: "datetime", Nullable: true, Default: "now"}}}
+	if p := Plan(desired, current, Options{}); len(p.SetDefaults) != 0 || len(p.Manual) != 2 {
+		t.Errorf("on update: %+v", p)
+	}
+}
+
+func TestPlanKeepsTheCurrentType(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "s", Type: "string(8000) 8bit", NativeCollation: "x"}}}
+	desired := model.Table{Name: "T", Columns: []model.Column{{Name: "s", Type: "string(8000) any", Nullable: true}}}
+	p := Plan(desired, current, Options{})
+	if len(p.AlterColumns) != 1 || p.AlterColumns[0].Type != "string(8000) 8bit" || p.AlterColumns[0].NativeCollation != "x" {
+		t.Errorf("plan = %+v", p)
+	}
+}
+
+func TestPlanFixedLengthStaysManual(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "c", Type: "sqlserver:nchar(5)"}}}
+	desired := model.Table{Name: "T", Columns: []model.Column{{Name: "c", Type: "sqlserver:nchar(10)"}}}
+	if p := Plan(desired, current, Options{}); len(p.AlterColumns) != 0 || len(p.Manual) != 1 {
+		t.Errorf("plan = %+v", p)
+	}
+}
+
+func TestPlanRepeatedWas(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}}}
+	desired := model.Table{Name: "T", Columns: []model.Column{{Name: "x", Type: "int", Was: "a"}, {Name: "y", Type: "int", Was: "a"}}}
+	p := Plan(desired, current, Options{})
+	if len(p.Renames) != 1 || len(p.AddColumns) != 1 || p.AddColumns[0].Name != "y" {
+		t.Errorf("plan = %+v", p)
+	}
+}
+
+func TestPlanUnsupportedIsManual(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}}, Unsupported: []string{"temporal table"}}
+	desired := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}}}
+	if p := Plan(desired, current, Options{}); len(p.Manual) != 1 || p.Manual[0].Kind != "unsupported features" {
+		t.Errorf("plan = %+v", p)
+	}
+}

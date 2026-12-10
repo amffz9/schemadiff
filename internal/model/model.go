@@ -44,6 +44,9 @@ type Column struct {
 	// Computed is the expression of a computed column, or empty.
 	Computed  string
 	Persisted bool
+	// NativeCollation is the collation a live database reports for a string column, default or
+	// not, so that a statement restating the column keeps it. It is not written or compared.
+	NativeCollation string
 	// Was is the column's earlier name, which a written schema gives so that sql renames the column
 	// rather than adding a new one. It is not compared.
 	Was string

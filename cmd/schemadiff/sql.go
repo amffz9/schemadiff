@@ -99,6 +99,9 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		tables := filter.Apply(from.dbs[name]).Tables
 		var b strings.Builder
 		var warnings []string
+		// Foreign keys of tables that exist come after everything else, as one may reference a
+		// table, column or key the script adds.
+		var laterKeys []func()
 		if target != nil {
 			have := map[string]model.Table{}
 			for _, t := range filter.Apply(target.dbs[name]).Tables {
@@ -116,10 +119,18 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 				for _, d := range p.Manual {
 					manual = append(manual, describeStep(d, from.label, target.label))
 				}
-				manualSteps += len(manual)
+				keys := diff.TablePlan{AddForeignKeys: p.AddForeignKeys}
+				p.AddForeignKeys = nil
 				script, w := alterScript(t, p, manual)
 				b.WriteString(script)
 				warnings = append(warnings, w...)
+				if len(keys.AddForeignKeys) > 0 {
+					laterKeys = append(laterKeys, func() {
+						script, w := alterScript(t, keys, nil)
+						b.WriteString(script)
+						warnings = append(warnings, w...)
+					})
+				}
 			}
 			tables = missing
 			if !from.written {
@@ -131,7 +142,6 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 				for _, t := range filter.Apply(target.dbs[name]).Tables {
 					if !wanted[t.Schema+"."+t.Name] {
 						fmt.Fprintf(&b, "-- manual: table %s only in %s\n", strings.TrimPrefix(t.Schema+"."+t.Name, "."), target.label)
-						manualSteps++
 					}
 				}
 			}
@@ -141,8 +151,24 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 			b.WriteString(script)
 			warnings = append(warnings, w...)
 		}
-		if b.Len() > 0 {
-			fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, b.String())
+		for _, f := range laterKeys {
+			f()
+		}
+		script := b.String()
+		statements := false
+		for _, line := range strings.Split(script, "\n") {
+			if strings.HasPrefix(line, "-- manual:") {
+				manualSteps++
+			} else if line != "" && !strings.HasPrefix(line, "--") {
+				statements = true
+			}
+		}
+		if statements && *engine == "sqlserver" {
+			// SQL Server can undo every one of these statements, so the script is all or nothing.
+			script = "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n\n" + script + "\nCOMMIT TRANSACTION;\n"
+		}
+		if script != "" {
+			fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, script)
 		}
 		for _, w := range warnings {
 			fmt.Fprintf(stderr, "warning: %s.%s\n", name, w)

@@ -117,15 +117,45 @@ func constraint(n model.Name) string {
 	return "CONSTRAINT " + quote(n.Name) + " "
 }
 
+// modifySQL restates a column that exists for MODIFY COLUMN. MODIFY replaces the whole definition,
+// so a character column keeps its exact collation, which only a live database reports.
+func modifySQL(c model.Column) (string, error) {
+	typ, err := sqlType(c.Type)
+	if err != nil {
+		return "", err
+	}
+	textual := false
+	for _, w := range []string{"char", "text", "enum", "set("} {
+		if strings.Contains(typ, w) {
+			textual = true
+		}
+	}
+	if !textual {
+		return columnSQL(c)
+	}
+	if c.NativeCollation == "" {
+		return "", fmt.Errorf("restating it needs its character set, which only a live database gives; compare against one")
+	}
+	// A collation names its character set, so COLLATE alone keeps both.
+	bare, _, _ := strings.Cut(typ, " CHARACTER SET ")
+	return columnLine(c, typ, bare+" COLLATE "+c.NativeCollation), nil
+}
+
 func columnSQL(c model.Column) (string, error) {
 	typ, err := sqlType(c.Type)
 	if err != nil {
 		return "", err
 	}
-	s := quote(c.Name) + " " + typ
+	spelled := typ
 	if c.Collation != "" && c.Collation == strings.ToLower(c.Collation) {
-		s += " COLLATE " + c.Collation
+		spelled += " COLLATE " + c.Collation
 	}
+	return columnLine(c, typ, spelled), nil
+}
+
+// columnLine writes a column's definition, with its type spelled out as given.
+func columnLine(c model.Column, typ, spelled string) string {
+	s := quote(c.Name) + " " + spelled
 	if c.Computed != "" {
 		s += " AS (" + c.Computed + ")"
 		if c.Persisted {
@@ -145,7 +175,7 @@ func columnSQL(c model.Column) (string, error) {
 	if c.Default != "" && c.Computed == "" {
 		s += " DEFAULT " + defaultSQL(c.Default, typ)
 	}
-	return s, nil
+	return s
 }
 
 var literal = regexp.MustCompile(`^('([^']|'')*'|-?[0-9.]+|null)$`)
@@ -258,7 +288,7 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		fmt.Fprintf(&b, "ALTER TABLE %s ADD COLUMN %s;\n", quote(t.Name), line)
 	}
 	for _, c := range alterColumns {
-		line, err := columnSQL(c)
+		line, err := modifySQL(c)
 		if err != nil {
 			fmt.Fprintf(&b, "-- manual: %s: change column %s: %v\n", tableLabel(t), c.Name, err)
 			continue
@@ -275,7 +305,7 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		if strings.HasPrefix(def, "CURRENT_TIMESTAMP") {
 			// SET DEFAULT does not take the current time; restate the column, as it is now, with
 			// the new default.
-			line, err := columnSQL(c)
+			line, err := modifySQL(c)
 			if err != nil {
 				fmt.Fprintf(&b, "-- manual: %s: set the default of %s: %v\n", tableLabel(t), c.Name, err)
 				continue
@@ -300,14 +330,22 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		// In one statement, so a foreign key that needs the index is never left without one.
 		fmt.Fprintf(&b, "ALTER TABLE %s DROP INDEX %s, ADD %s;\n", quote(t.Name), quote(ix.Name), indexDef(ix))
 	}
-	for _, fk := range addForeignKeys {
-		b.WriteString(fkSQL(t, fk) + ";\n")
-	}
 	for _, u := range p.AddUniques {
 		b.WriteString("ALTER TABLE " + quote(t.Name) + " ADD " + constraint(u.Name) + "UNIQUE " + columnList(u.Columns) + ";\n")
 	}
 	for _, ck := range p.AddChecks {
-		b.WriteString("ALTER TABLE " + quote(t.Name) + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")" + ";\n")
+		line := "ALTER TABLE " + quote(t.Name) + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")"
+		if ck.Disabled {
+			line += " NOT ENFORCED"
+		}
+		b.WriteString(line + ";\n")
+	}
+	// Foreign keys last, as one may need a unique key added above.
+	for _, fk := range addForeignKeys {
+		if fk.Disabled {
+			warnings = append(warnings, tableLabel(t)+": MySQL cannot disable one foreign key; it is added enabled")
+		}
+		b.WriteString(fkSQL(t, fk) + ";\n")
 	}
 	for _, m := range manual {
 		fmt.Fprintf(&b, "-- manual: %s: %s\n", tableLabel(t), m)

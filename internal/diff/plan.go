@@ -48,36 +48,44 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 		if c.Was != "" && have[c.Was] && !have[c.Name] {
 			p.Renames = append(p.Renames, [2]string{c.Was, c.Name})
 			current = renameColumn(current, c.Was, c.Name)
+			delete(have, c.Was)
+			have[c.Name] = true
 		}
 	}
-	widened := map[string]bool{}
+	// A column with a feature the model does not keep, such as MySQL's ON UPDATE, is never
+	// restated: the statement would drop the feature.
+	extras := columnsWithExtras(current)
+	handled := map[[2]string]bool{}
 	currentCols := map[string]model.Column{}
 	for _, c := range current.Columns {
 		currentCols[c.Name] = c
 	}
 	for _, d := range desired.Columns {
 		c, ok := currentCols[d.Name]
-		if !ok || normExpr(c.Default) == normExpr(d.Default) || c.Identity != nil || d.Identity != nil ||
+		if !ok || extras[d.Name] || normExpr(c.Default) == normExpr(d.Default) || c.Identity != nil || d.Identity != nil ||
 			c.Computed != "" || d.Computed != "" {
 			continue
 		}
 		c.Default = d.Default
 		p.SetDefaults = append(p.SetDefaults, c)
-		widened["column "+d.Name+" default"] = true
+		handled[[2]string{d.Name, "default"}] = true
 	}
 	for _, c := range safeChanges(desired, current) {
+		if extras[c.Name] {
+			continue
+		}
 		p.AlterColumns = append(p.AlterColumns, c)
-		widened["column "+c.Name+" type"] = true
-		widened["column "+c.Name+" nullable"] = true
+		handled[[2]string{c.Name, "type"}] = true
+		handled[[2]string{c.Name, "nullable"}] = true
 	}
 	cols := map[string]model.Column{}
 	for _, c := range desired.Columns {
-		cols["column "+c.Name] = c
+		cols[c.Name] = c
 	}
 	indexes := map[string]model.Index{}
 	for _, ix := range desired.Indexes {
 		if ix.Name != "" {
-			indexes["index "+ix.Name] = ix
+			indexes[ix.Name] = ix
 		}
 	}
 	fks := map[string]model.ForeignKey{}
@@ -94,39 +102,50 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	}
 	currentIndexes := map[string]model.Index{}
 	for _, ix := range current.Indexes {
-		currentIndexes["index "+ix.Name] = ix
+		currentIndexes[ix.Name] = ix
 	}
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
-		if d.Note || widened[d.What] {
+		if d.Kind == "unsupported features" {
+			// The features themselves are not created or dropped here, but a person should know.
+			p.Manual = append(p.Manual, d)
 			continue
 		}
-		if kind, ok := strings.CutSuffix(d.What, " name"); ok && !strings.HasPrefix(d.What, "column ") {
-			p.RenameObjects = append(p.RenameObjects, ObjectRename{Kind: kind, From: d.B, To: d.A})
+		if d.Note || (d.Kind == "column" && handled[[2]string{d.Name, d.Attr}]) {
 			continue
 		}
-		if ix, ok := indexes[d.What]; ok && d.A != "" && d.B != "" && currentIndexes[d.What].Clustered == ix.Clustered {
-			p.ChangeIndexes = append(p.ChangeIndexes, ix)
+		added := d.A != "" && d.B == ""
+		switch {
+		case d.Attr == "name" && d.Kind != "column":
+			p.RenameObjects = append(p.RenameObjects, ObjectRename{Kind: d.Kind, From: d.B, To: d.A})
 			continue
-		}
-		if d.A != "" && d.B == "" {
-			if c, ok := cols[d.What]; ok {
+		case d.Kind == "index" && d.Attr == "" && d.A != "" && d.B != "":
+			if ix, ok := indexes[d.Name]; ok && currentIndexes[d.Name].Clustered == ix.Clustered {
+				p.ChangeIndexes = append(p.ChangeIndexes, ix)
+				continue
+			}
+		case added && d.Kind == "column" && d.Attr == "":
+			if c, ok := cols[d.Name]; ok {
 				p.AddColumns = append(p.AddColumns, c)
 				continue
 			}
-			if fk, ok := fks[d.A]; ok && strings.HasPrefix(d.What, "foreign key") {
+		case added && d.Kind == "foreign key":
+			if fk, ok := fks[d.A]; ok {
 				p.AddForeignKeys = append(p.AddForeignKeys, fk)
 				continue
 			}
-			if u, ok := uniques[d.A]; ok && strings.HasPrefix(d.What, "unique") {
+		case added && d.Kind == "unique":
+			if u, ok := uniques[d.A]; ok {
 				p.AddUniques = append(p.AddUniques, u)
 				continue
 			}
-			if ck, ok := checks[d.A]; ok && strings.HasPrefix(d.What, "check") {
+		case added && d.Kind == "check":
+			if ck, ok := checks[d.A]; ok {
 				p.AddChecks = append(p.AddChecks, ck)
 				continue
 			}
-			if ix, ok := indexes[d.What]; ok {
+		case added && d.Kind == "index":
+			if ix, ok := indexes[d.Name]; ok && d.Name != "" {
 				p.AddIndexes = append(p.AddIndexes, ix)
 				continue
 			}
@@ -136,7 +155,27 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	return p
 }
 
-// renameColumn returns a copy of the table with a column renamed everywhere it is named.
+// isWordByte reports whether c can be part of a bare name, in any letter case.
+func isWordByte(c byte) bool {
+	return c == '_' || c == '$' || c == '#' || c == '@' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		c >= '0' && c <= '9' || c >= 0x80
+}
+
+// columnsWithExtras are the columns that an entry of the table's unsupported features names.
+func columnsWithExtras(t model.Table) map[string]bool {
+	out := map[string]bool{}
+	for _, u := range t.Unsupported {
+		for _, c := range t.Columns {
+			if strings.HasPrefix(u, "column "+c.Name+" ") || strings.HasPrefix(u, "column "+c.Name+":") {
+				out[c.Name] = true
+			}
+		}
+	}
+	return out
+}
+
+// renameColumn returns a copy of the table with a column renamed everywhere it is named,
+// expressions included.
 func renameColumn(t model.Table, from, to string) model.Table {
 	rename := func(names []string) []string {
 		out := append([]string(nil), names...)
@@ -147,11 +186,13 @@ func renameColumn(t model.Table, from, to string) model.Table {
 		}
 		return out
 	}
+	expr := func(e string) string { return renameInExpr(e, from, to) }
 	t.Columns = append([]model.Column(nil), t.Columns...)
 	for i := range t.Columns {
 		if t.Columns[i].Name == from {
 			t.Columns[i].Name = to
 		}
+		t.Columns[i].Computed = expr(t.Columns[i].Computed)
 	}
 	if t.PrimaryKey != nil {
 		pk := *t.PrimaryKey
@@ -164,7 +205,11 @@ func renameColumn(t model.Table, from, to string) model.Table {
 	}
 	t.ForeignKeys = append([]model.ForeignKey(nil), t.ForeignKeys...)
 	for i := range t.ForeignKeys {
-		t.ForeignKeys[i].Columns = rename(t.ForeignKeys[i].Columns)
+		fk := &t.ForeignKeys[i]
+		fk.Columns = rename(fk.Columns)
+		if fk.RefTable == t.Name && (fk.RefSchema == t.Schema || fk.RefSchema == "") {
+			fk.RefColumns = rename(fk.RefColumns)
+		}
 	}
 	t.Indexes = append([]model.Index(nil), t.Indexes...)
 	for i, ix := range t.Indexes {
@@ -175,6 +220,7 @@ func renameColumn(t model.Table, from, to string) model.Table {
 			}
 		}
 		ix.Include = rename(ix.Include)
+		ix.Filter = expr(ix.Filter)
 		t.Indexes[i] = ix
 	}
 	t.Checks = append([]model.Check(nil), t.Checks...)
@@ -182,8 +228,78 @@ func renameColumn(t model.Table, from, to string) model.Table {
 		if t.Checks[i].Column == from {
 			t.Checks[i].Column = to
 		}
+		t.Checks[i].Expression = expr(t.Checks[i].Expression)
 	}
 	return t
+}
+
+// renameInExpr renames a column wherever an expression names it, bare, in brackets, in
+// backticks or in double quotes, leaving string literals alone. Names match without regard to
+// letter case.
+func renameInExpr(e, from, to string) string {
+	if e == "" {
+		return e
+	}
+	var b strings.Builder
+	for i := 0; i < len(e); {
+		ch := e[i]
+		switch {
+		case ch == '\'':
+			j := i + 1
+			for j < len(e) {
+				if e[j] == '\'' {
+					if j+1 < len(e) && e[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					break
+				}
+				j++
+			}
+			end := min(j+1, len(e))
+			b.WriteString(e[i:end])
+			i = end
+		case ch == '[' || ch == '`' || ch == '"':
+			closer := map[byte]byte{'[': ']', '`': '`', '"': '"'}[ch]
+			j := i + 1
+			var name strings.Builder
+			for j < len(e) {
+				if e[j] == closer {
+					if j+1 < len(e) && e[j+1] == closer {
+						name.WriteByte(closer)
+						j += 2
+						continue
+					}
+					break
+				}
+				name.WriteByte(e[j])
+				j++
+			}
+			end := min(j+1, len(e))
+			if strings.EqualFold(name.String(), from) {
+				q := string(closer)
+				b.WriteString(string(ch) + strings.ReplaceAll(to, q, q+q) + q)
+			} else {
+				b.WriteString(e[i:end])
+			}
+			i = end
+		case isWordByte(ch) && (i == 0 || !isWordByte(e[i-1])):
+			j := i
+			for j < len(e) && isWordByte(e[j]) {
+				j++
+			}
+			if strings.EqualFold(e[i:j], from) {
+				b.WriteString(to)
+			} else {
+				b.WriteString(e[i:j])
+			}
+			i = j
+		default:
+			b.WriteByte(ch)
+			i++
+		}
+	}
+	return b.String()
 }
 
 // safeChanges lists the desired columns whose only differences from current are a wider type or
@@ -205,24 +321,20 @@ func safeChanges(desired, current model.Table) []model.Column {
 		nullOK := d.Nullable == c.Nullable || d.Nullable
 		changed := !sameType(d.Type, c.Type) || d.Nullable != c.Nullable
 		if typeOK && nullOK && changed {
-			if !sameType(d.Type, c.Type) || hasSize(d.Type) {
-				out = append(out, d)
-			} else {
-				// A bare type keeps the column's own size.
+			if sameType(d.Type, c.Type) {
+				// The type stays as it is: a bare type or `any` would otherwise restate it with
+				// another size or kind of string.
 				d.Type = c.Type
-				out = append(out, d)
 			}
+			d.NativeCollation = c.NativeCollation
+			out = append(out, d)
 		}
 	}
 	return out
 }
 
-func hasSize(t string) bool {
-	m := sizeRE.FindStringSubmatch(t)
-	return m != nil && m[2] != ""
-}
-
-// usedColumns are the columns a key, index, foreign key or check of the table names.
+// usedColumns are the columns a key, index, foreign key, check or computed column of the table
+// names.
 func usedColumns(t model.Table) map[string]bool {
 	used := map[string]bool{}
 	mark := func(names []string) {
@@ -245,16 +357,31 @@ func usedColumns(t model.Table) map[string]bool {
 		}
 		mark(ix.Include)
 	}
+	for _, fk := range t.ForeignKeys {
+		if fk.RefTable == t.Name && (fk.RefSchema == t.Schema || fk.RefSchema == "") {
+			mark(fk.RefColumns)
+		}
+	}
+	exprs := []string{}
 	for _, ck := range t.Checks {
 		used[ck.Column] = true
-		words := map[string]bool{}
-		for _, w := range nameWord.FindAllString(normExpr(ck.Expression), -1) {
+		exprs = append(exprs, ck.Expression)
+	}
+	for _, c := range t.Columns {
+		exprs = append(exprs, c.Computed)
+	}
+	for _, ix := range t.Indexes {
+		exprs = append(exprs, ix.Filter)
+	}
+	words := map[string]bool{}
+	for _, e := range exprs {
+		for _, w := range nameWord.FindAllString(normExpr(e), -1) {
 			words[w] = true
 		}
-		for _, c := range t.Columns {
-			if words[strings.ToLower(c.Name)] {
-				used[c.Name] = true
-			}
+	}
+	for _, c := range t.Columns {
+		if words[strings.ToLower(c.Name)] {
+			used[c.Name] = true
 		}
 	}
 	return used
@@ -276,7 +403,8 @@ func wider(a, b string) bool {
 		return false
 	}
 	switch ma[1] {
-	case "string", "binary", "sqlserver:varchar", "sqlserver:nchar", "mysql:char":
+	// Fixed-length types are left out: a longer one pads every value it holds.
+	case "string", "binary", "sqlserver:varchar":
 		if ma[3] == "max" {
 			return mb[3] != "max"
 		}

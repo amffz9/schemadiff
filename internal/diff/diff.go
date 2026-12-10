@@ -31,6 +31,14 @@ type Difference struct {
 	B string `json:"b,omitempty"`
 	// Note is true for something worth knowing that is not a difference, such as a possible rename.
 	Note bool `json:"note,omitempty"`
+	// Kind, Name and Attr say what differs, for code that acts on a difference rather than
+	// reading What. Kind is table, column, column order, primary key, unique, foreign key, check,
+	// index, possible rename or unsupported features. Name is the column's or item's name, empty
+	// when it has none. Attr is the column attribute that differs (type, nullable, identity,
+	// default, collation, computed, persisted), or "name" for an item matched under another name.
+	Kind string `json:"-"`
+	Name string `json:"-"`
+	Attr string `json:"-"`
 }
 
 // Result is the outcome of comparing two databases.
@@ -53,9 +61,9 @@ func Compare(a, b model.Database, opts Options) Result {
 		case inA && opts.DeclaredB, inB && opts.DeclaredA:
 			r.Skipped = append(r.Skipped, name)
 		case inA:
-			r.Differences = append(r.Differences, Difference{Table: name, What: "table", A: "present"})
+			r.Differences = append(r.Differences, Difference{Table: name, What: "table", A: "present", Kind: "table"})
 		default:
-			r.Differences = append(r.Differences, Difference{Table: name, What: "table", B: "present"})
+			r.Differences = append(r.Differences, Difference{Table: name, What: "table", B: "present", Kind: "table"})
 		}
 	}
 	return r
@@ -93,9 +101,10 @@ func sortedKeys[V any](maps ...map[string]V) []string {
 
 func compareTables(name string, a, b model.Table, opts Options) []Difference {
 	var ds []Difference
-	diff := func(what, va, vb string) {
+	diff := func(col, attr, va, vb string) {
 		if va != vb {
-			ds = append(ds, Difference{Table: name, What: what, A: va, B: vb})
+			ds = append(ds, Difference{Table: name, What: "column " + col + " " + attr, A: va, B: vb,
+				Kind: "column", Name: col, Attr: attr})
 		}
 	}
 
@@ -114,20 +123,20 @@ func compareTables(name string, a, b model.Table, opts Options) []Difference {
 			onlyA = append(onlyA, c)
 			continue
 		}
-		col := "column " + c.Name
+		col := c.Name
 		if !sameType(c.Type, other.Type) {
-			diff(col+" type", c.Type, other.Type)
+			diff(col, "type", c.Type, other.Type)
 		}
-		diff(col+" nullable", yesNo(c.Nullable), yesNo(other.Nullable))
-		diff(col+" identity", identity(c.Identity), identity(other.Identity))
+		diff(col, "nullable", yesNo(c.Nullable), yesNo(other.Nullable))
+		diff(col, "identity", identity(c.Identity), identity(other.Identity))
 		if normExpr(c.Default) != normExpr(other.Default) {
-			diff(col+" default", c.Default, other.Default)
+			diff(col, "default", c.Default, other.Default)
 		}
-		diff(col+" collation", c.Collation, other.Collation)
+		diff(col, "collation", c.Collation, other.Collation)
 		if normExpr(c.Computed) != normExpr(other.Computed) {
-			diff(col+" computed", c.Computed, other.Computed)
+			diff(col, "computed", c.Computed, other.Computed)
 		}
-		diff(col+" persisted", yesNo(c.Persisted), yesNo(other.Persisted))
+		diff(col, "persisted", yesNo(c.Persisted), yesNo(other.Persisted))
 	}
 	for _, c := range b.Columns {
 		if _, ok := ac[c.Name]; !ok {
@@ -135,21 +144,21 @@ func compareTables(name string, a, b model.Table, opts Options) []Difference {
 		}
 	}
 	for _, c := range onlyA {
-		ds = append(ds, Difference{Table: name, What: "column " + c.Name, A: c.Type})
+		ds = append(ds, Difference{Table: name, What: "column " + c.Name, A: c.Type, Kind: "column", Name: c.Name})
 	}
 	for _, c := range onlyB {
-		ds = append(ds, Difference{Table: name, What: "column " + c.Name, B: c.Type})
+		ds = append(ds, Difference{Table: name, What: "column " + c.Name, B: c.Type, Kind: "column", Name: c.Name})
 	}
 	for _, ca := range onlyA {
 		for _, cb := range onlyB {
 			if sameType(ca.Type, cb.Type) {
 				ds = append(ds, Difference{Table: name, What: "possible rename",
-					A: "column " + ca.Name, B: "column " + cb.Name, Note: true})
+					A: "column " + ca.Name, B: "column " + cb.Name, Note: true, Kind: "possible rename"})
 			}
 		}
 	}
 	if oa, ob := commonOrder(a.Columns, bc), commonOrder(b.Columns, ac); oa != ob {
-		ds = append(ds, Difference{Table: name, What: "column order", A: oa, B: ob, Note: !opts.StrictOrder})
+		ds = append(ds, Difference{Table: name, What: "column order", A: oa, B: ob, Note: !opts.StrictOrder, Kind: "column order"})
 	}
 
 	// Keys, indexes and constraints, each described in one line and matched by name where both
@@ -162,7 +171,7 @@ func compareTables(name string, a, b model.Table, opts Options) []Difference {
 
 	ua, ub := strings.Join(a.Unsupported, "; "), strings.Join(b.Unsupported, "; ")
 	if ua != ub {
-		ds = append(ds, Difference{Table: name, What: "unsupported features", A: ua, B: ub, Note: true})
+		ds = append(ds, Difference{Table: name, What: "unsupported features", A: ua, B: ub, Note: true, Kind: "unsupported features"})
 	}
 	return ds
 }
@@ -206,7 +215,7 @@ func compareItems(table, kind string, a, b []item, opts Options) []Difference {
 		}
 		usedB[j] = true
 		if ia.desc != b[j].desc {
-			ds = append(ds, Difference{Table: table, What: kind + " " + ia.name, A: ia.desc, B: b[j].desc})
+			ds = append(ds, Difference{Table: table, What: kind + " " + ia.name, A: ia.desc, B: b[j].desc, Kind: kind, Name: ia.name})
 		}
 	}
 	// The rest: match by definition.
@@ -225,7 +234,7 @@ func compareItems(table, kind string, a, b []item, opts Options) []Difference {
 		}
 		usedB[j] = true
 		if !opts.IgnoreNames && ia.name != "" && b[j].name != "" && ia.name != b[j].name {
-			ds = append(ds, Difference{Table: table, What: kind + " name", A: ia.name, B: b[j].name})
+			ds = append(ds, Difference{Table: table, What: kind + " name", A: ia.name, B: b[j].name, Kind: kind, Attr: "name"})
 		}
 	}
 	label := func(i item) string {
@@ -235,11 +244,11 @@ func compareItems(table, kind string, a, b []item, opts Options) []Difference {
 		return kind
 	}
 	for _, ia := range onlyA {
-		ds = append(ds, Difference{Table: table, What: label(ia), A: ia.desc})
+		ds = append(ds, Difference{Table: table, What: label(ia), A: ia.desc, Kind: kind, Name: ia.name})
 	}
 	for k, ib := range b {
 		if !usedB[k] {
-			ds = append(ds, Difference{Table: table, What: label(ib), B: ib.desc})
+			ds = append(ds, Difference{Table: table, What: label(ib), B: ib.desc, Kind: kind, Name: ib.name})
 		}
 	}
 	return ds

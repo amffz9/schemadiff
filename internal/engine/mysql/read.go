@@ -122,6 +122,7 @@ func (c *Conn) ReadDatabase(ctx context.Context, database string) (model.Databas
 		if collation != "" && collation != defaultCollation {
 			col.Collation = collation
 		}
+		col.NativeCollation = collation
 		t.Columns = append(t.Columns, col)
 		return nil
 	})

@@ -187,6 +187,20 @@ func checkTable(t model.Table) []string {
 			msgs = append(msgs, fmt.Sprintf("column %s: %v", c.Name, err))
 		}
 	}
+	// A column can have been renamed only once, from a name no other column still has.
+	was := map[string]string{}
+	for _, c := range t.Columns {
+		if c.Was == "" {
+			continue
+		}
+		if cols[c.Was] {
+			msgs = append(msgs, fmt.Sprintf("column %s: was: %s names a column the table still has", c.Name, c.Was))
+		}
+		if other, ok := was[c.Was]; ok {
+			msgs = append(msgs, fmt.Sprintf("columns %s and %s both say was: %s", other, c.Name, c.Was))
+		}
+		was[c.Was] = c.Name
+	}
 	need := func(what string, names []string) {
 		for _, n := range names {
 			if !cols[n] {

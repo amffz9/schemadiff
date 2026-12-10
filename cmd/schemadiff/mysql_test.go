@@ -32,7 +32,8 @@ func TestMySQLCommands(t *testing.T) {
 		"DROP DATABASE IF EXISTS ShopTest",
 		"CREATE DATABASE ShopTest CHARACTER SET utf8mb4",
 		`CREATE TABLE ShopTest.Customers (id int AUTO_INCREMENT PRIMARY KEY, code varchar(20) NOT NULL UNIQUE,
-			name varchar(100) NOT NULL DEFAULT 'new', points int unsigned NOT NULL DEFAULT 0)`,
+			name varchar(100) NOT NULL DEFAULT 'new', points int unsigned NOT NULL DEFAULT 0,
+			note varchar(50) CHARACTER SET cp1251 NOT NULL)`,
 		`CREATE TABLE ShopTest.Orders (id bigint AUTO_INCREMENT PRIMARY KEY, customer_id int NOT NULL,
 			status enum('new','paid') NOT NULL DEFAULT 'new', placed datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 			FOREIGN KEY (customer_id) REFERENCES Customers (id), CHECK (status <> 'void'))`,
@@ -50,7 +51,8 @@ func TestMySQLCommands(t *testing.T) {
 	project := t.TempDir()
 	t.Chdir(project)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	cfg := "connections:\n  shop:\n    engine: mysql\n    dsn_env: SCHEMADIFF_TEST_MYSQL\n"
+	// The scope keeps out databases that other packages' tests create on the same server meanwhile.
+	cfg := "connections:\n  shop:\n    engine: mysql\n    dsn_env: SCHEMADIFF_TEST_MYSQL\nscope:\n  databases: [ShopTest]\n"
 	if err := os.WriteFile("schemadiff.yaml", []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +139,8 @@ func TestMySQLCommands(t *testing.T) {
 		"schema/_schema.yaml": "format: 1\nengines: [mysql]\n",
 		"schema/ShopTest/Customers.yaml": "table: Customers\ncolumns:\n  id: int pk identity\n" +
 			"  code: string(20) not null unique\n  full_name:\n    type: string(120)\n    nullable: false\n" +
-			"    default: \"'new'\"\n    was: name\n  points: mysql:int unsigned not null default 0\n",
+			"    default: \"'new'\"\n    was: name\n  points: mysql:int unsigned not null default 0\n" +
+			"  note: string(50) 8bit not null collate cp1251_general_ci\n",
 	} {
 		os.MkdirAll(filepath.Dir(name), 0o755)
 		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
@@ -173,6 +176,9 @@ func TestMySQLCommands(t *testing.T) {
 	for _, round := range []struct{ file, from, to, want string }{
 		{"Customers.yaml", "points: mysql:int unsigned not null default 0", "points: mysql:int unsigned not null default 5",
 			"ALTER COLUMN `points` SET DEFAULT 5"},
+		// Widening keeps the column's character set, which the type alone does not say.
+		{"Customers.yaml", "note: string(50) 8bit not null collate", "note: string(80) 8bit collate",
+			"MODIFY COLUMN `note` varchar(80) COLLATE cp1251_general_ci NULL"},
 		{"Orders.yaml", "placed: datetime(3) not null default CURRENT_TIMESTAMP(3)", "placed: datetime(3) not null",
 			"ALTER COLUMN `placed` DROP DEFAULT"},
 		{"Orders.yaml", "placed: datetime(3) not null default CURRENT_TIMESTAMP(3)", "placed: datetime(3) not null default now",
