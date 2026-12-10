@@ -122,6 +122,19 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 				warnings = append(warnings, w...)
 			}
 			tables = missing
+			if !from.written {
+				// Tables only the target has are never dropped; a person decides.
+				wanted := map[string]bool{}
+				for _, t := range filter.Apply(from.dbs[name]).Tables {
+					wanted[t.Schema+"."+t.Name] = true
+				}
+				for _, t := range filter.Apply(target.dbs[name]).Tables {
+					if !wanted[t.Schema+"."+t.Name] {
+						fmt.Fprintf(&b, "-- manual: table %s only in %s\n", strings.TrimPrefix(t.Schema+"."+t.Name, "."), target.label)
+						manualSteps++
+					}
+				}
+			}
 		}
 		if len(tables) > 0 {
 			script, w := createScript(tables)

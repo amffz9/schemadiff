@@ -97,6 +97,21 @@ func TestMySQLCommands(t *testing.T) {
 		"-- manual: Customers: column name type: string(120) in shop, string(100) in snap") {
 		t.Errorf("sql shop snap:\n%s", out)
 	}
+	if out := runOK(exitOK, "sql", "snap", "shop", "--table", "orders"); out != "" {
+		t.Errorf("Orders matches, so no SQL is due:\n%s", out)
+	}
+	if out := runOK(exitOK, "sql", "snap", "shop", "--table", "c*"); strings.Contains(out, "table") {
+		t.Errorf("no table is only in shop:\n%s", out)
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE ShopTest.Extra (id int PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if out := runOK(exitOK, "sql", "snap", "shop"); !strings.Contains(out, "-- manual: table Extra only in shop") {
+		t.Errorf("want the extra table listed:\n%s", out)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TABLE ShopTest.Extra"); err != nil {
+		t.Fatal(err)
+	}
 	var report struct {
 		A, B        string
 		Differences []struct{ Database, Table, What, A, B string }
