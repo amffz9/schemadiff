@@ -97,7 +97,7 @@ func TestSnapshotCommand(t *testing.T) {
 			t.Fatalf("%v\n%s", err, s)
 		}
 	}
-	t.Cleanup(func() { db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS SnapTest") })
+	t.Cleanup(func() { dropDatabase(t, db, "SnapTest") })
 
 	// A project folder whose config takes the connection string from the test variable, and
 	// an empty config folder, so the user's own logins are not read.
@@ -144,7 +144,7 @@ func TestSnapshotCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS SnapCopy") })
+	t.Cleanup(func() { dropDatabase(t, db, "SnapCopy") })
 	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", script); err != nil {
 		t.Fatalf("running the CREATE script: %v\n%s", err, script)
 	}
@@ -302,15 +302,26 @@ func TestSnapshotCommand(t *testing.T) {
 // Test packages run at the same time, and creating and dropping databases at once can deadlock.
 func execRetry(ctx context.Context, db *sql.DB, query string) error {
 	var err error
-	for range 5 {
+	// Dropping a database deadlocks with another test package listing databases at the same
+	// time; SQL Server makes the drop the victim, so wait a little longer each time and retry.
+	wait := 100 * time.Millisecond
+	for range 10 {
 		_, err = db.ExecContext(ctx, query)
 		var me mssql.Error
 		if !errors.As(err, &me) || me.Number != 1205 {
 			return err
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(wait)
+		wait = min(2*wait, 2*time.Second)
 	}
 	return err
+}
+
+// dropDatabase drops a test database when the test ends, saying so if it cannot.
+func dropDatabase(t *testing.T, db *sql.DB, name string) {
+	if err := execRetry(context.Background(), db, "DROP DATABASE IF EXISTS "+name); err != nil {
+		t.Logf("could not drop %s: %v", name, err)
+	}
 }
 
 func TestCheckCommand(t *testing.T) {

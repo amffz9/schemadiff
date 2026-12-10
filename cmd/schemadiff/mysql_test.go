@@ -41,7 +41,11 @@ func TestMySQLCommands(t *testing.T) {
 			t.Fatalf("%v\n%s", err, s)
 		}
 	}
-	t.Cleanup(func() { db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS ShopTest") })
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS ShopTest"); err != nil {
+			t.Logf("could not drop ShopTest: %v", err)
+		}
+	})
 
 	project := t.TempDir()
 	t.Chdir(project)

@@ -59,7 +59,7 @@ func makeDatabase(t *testing.T, c *Conn, name string, statements ...string) {
 			t.Fatalf("%v\n%s", err, s)
 		}
 	}
-	t.Cleanup(func() { c.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+name) })
+	t.Cleanup(func() { dropDatabase(t, c, name) })
 }
 
 func TestReadDatabase(t *testing.T) {

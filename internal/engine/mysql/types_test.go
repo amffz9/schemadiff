@@ -107,7 +107,7 @@ func TestTypes(t *testing.T) {
 			t.Fatalf("%v\n%s", err, s)
 		}
 	}
-	t.Cleanup(func() { c.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS TypeTest") })
+	t.Cleanup(func() { dropDatabase(t, c, "TypeTest") })
 
 	got, err := c.readColumns(ctx, "TypeTest")
 	if err != nil {
@@ -125,5 +125,12 @@ func TestTypes(t *testing.T) {
 		if y != tc.want {
 			t.Errorf("%s: got %q, want %q (catalog: %+v)", tc.declared, y, tc.want, got[i].Type)
 		}
+	}
+}
+
+// dropDatabase drops a test database when the test ends, saying so if it cannot.
+func dropDatabase(t *testing.T, c *Conn, name string) {
+	if _, err := c.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+name); err != nil {
+		t.Logf("could not drop %s: %v", name, err)
 	}
 }

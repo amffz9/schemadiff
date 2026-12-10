@@ -98,7 +98,11 @@ func testDatabase(t *testing.T, c *Conn, name string, statements ...string) mode
 	drop := "DROP DATABASE IF EXISTS " + quoteName(name)
 	exec(drop)
 	exec("CREATE DATABASE " + quoteName(name))
-	t.Cleanup(func() { c.db.ExecContext(context.Background(), drop) })
+	t.Cleanup(func() {
+		if err := execRetry(context.Background(), c.db, drop); err != nil {
+			t.Logf("could not drop %s: %v", name, err)
+		}
+	})
 	for _, s := range statements {
 		// Each statement runs in its own batch inside the database, as CREATE TYPE must
 		// come before the table that uses it.
@@ -116,13 +120,17 @@ func testDatabase(t *testing.T, c *Conn, name string, statements ...string) mode
 // Test packages run at the same time, and creating and dropping databases at once can deadlock.
 func execRetry(ctx context.Context, db *sql.DB, query string, args ...any) error {
 	var err error
-	for range 5 {
+	// Dropping a database deadlocks with another test package listing databases at the same
+	// time; SQL Server makes the drop the victim, so wait a little longer each time and retry.
+	wait := 100 * time.Millisecond
+	for range 10 {
 		_, err = db.ExecContext(ctx, query, args...)
 		var me mssql.Error
 		if !errors.As(err, &me) || me.Number != 1205 {
 			return err
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(wait)
+		wait = min(2*wait, 2*time.Second)
 	}
 	return err
 }
