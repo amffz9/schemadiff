@@ -234,6 +234,41 @@ types:
 - Snapshots are written in the compact form wherever nothing is lost, in a fixed order, so two
   snapshots can also be compared with plain `git diff`.
 
+### How SQL Server types are written
+
+Every SQL Server type has one YAML spelling, and the type test checks each row against a real
+server. Where two SQL Server names are the same type, the YAML uses the standard one and a written
+schema may use either: `sqlserver:numeric(10,2)` matches `decimal(10,2)`. Sizes are written as the
+database reports them.
+
+| SQL Server | YAML |
+| --- | --- |
+| `int`, `bigint`, `smallint` | the same |
+| `bit` | `bool` |
+| `decimal(p,s)`, `numeric(p,s)` | `decimal(p,s)` |
+| `float`, `float(25)` to `float(53)` | `float` |
+| `date` | `date` |
+| `time(n)` | `time(n)` |
+| `datetime2(n)` | `datetime(n)` |
+| `nvarchar(n)`, `nvarchar(max)` | `string(n)`, `string(max)` |
+| `sysname` | `string(128)` |
+| `varchar(n)`, `varchar(max)` | `string(n) 8bit`, `string(max) 8bit` |
+| `varbinary(n)`, `varbinary(max)` | `binary(n)`, `binary(max)` |
+| `uniqueidentifier` | `uuid` |
+| `varchar(n)` under a `_UTF8` collation | `sqlserver:varchar(n)`, since its length counts bytes, not characters |
+| `char(n)`, `nchar(n)`, `binary(n)` | `sqlserver:char(n)`, `sqlserver:nchar(n)`, `sqlserver:binary(n)` |
+| `tinyint` | `sqlserver:tinyint` |
+| `real`, `float(1)` to `float(24)` | `sqlserver:real` |
+| `money`, `smallmoney` | `sqlserver:money`, `sqlserver:smallmoney` |
+| `datetime`, `smalldatetime` | `sqlserver:datetime`, `sqlserver:smalldatetime` |
+| `datetimeoffset(n)` | `sqlserver:datetimeoffset(n)` |
+| `rowversion`, also called `timestamp` | `sqlserver:rowversion` |
+| `text`, `ntext`, `image` | `sqlserver:text`, `sqlserver:ntext`, `sqlserver:image` |
+| `xml`, `json`, `sql_variant` | `sqlserver:xml`, `sqlserver:json`, `sqlserver:sql_variant` |
+| `hierarchyid`, `geometry`, `geography` | `sqlserver:hierarchyid`, `sqlserver:geometry`, `sqlserver:geography` |
+| `vector(n)` | `sqlserver:vector(n)` |
+| An alias type, such as `dbo.Email` | its base type, with the alias listed as unsupported |
+
 ## Engines
 
 Each database type is one Go package behind one interface. The diff and the output never know which

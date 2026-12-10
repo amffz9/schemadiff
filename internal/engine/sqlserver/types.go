@@ -23,7 +23,8 @@ const nativePrefix = "sqlserver:"
 
 // yamlType returns how the YAML format spells a type: the portable type when SQL Server's type
 // maps back to it exactly, and SQL Server's own type, marked with "sqlserver:", otherwise. A
-// non-Unicode string adds the word "8bit".
+// non-Unicode string adds the word "8bit". Where SQL Server has two names for one type, the
+// standard one is used: numeric is written as decimal, and sysname as string(128).
 func yamlType(t columnType) (string, error) {
 	switch t.Name {
 	case "int", "bigint", "smallint", "date":
@@ -35,13 +36,13 @@ func yamlType(t columnType) (string, error) {
 	case "float":
 		// float(1) to float(24) is stored as real, so float is always float(53).
 		return "float", nil
-	case "decimal":
+	case "decimal", "numeric":
 		return fmt.Sprintf("decimal(%d,%d)", t.Precision, t.Scale), nil
 	case "time":
 		return fmt.Sprintf("time(%d)", t.Scale), nil
 	case "datetime2":
 		return fmt.Sprintf("datetime(%d)", t.Scale), nil
-	case "nvarchar":
+	case "nvarchar", "sysname":
 		return "string(" + chars(t.MaxLength, 2) + ")", nil
 	case "varchar":
 		// Under a UTF-8 collation varchar holds Unicode, but its length counts bytes, not
@@ -54,14 +55,11 @@ func yamlType(t columnType) (string, error) {
 		return "binary(" + chars(t.MaxLength, 1) + ")", nil
 
 	case "tinyint", "real", "money", "smallmoney", "datetime", "smalldatetime", "text", "ntext",
-		"image", "xml", "sql_variant", "hierarchyid", "geometry", "geography", "json", "sysname":
+		"image", "xml", "sql_variant", "hierarchyid", "geometry", "geography", "json":
 		return nativePrefix + t.Name, nil
 	case "timestamp":
 		// The catalog keeps the old name; rowversion is the current one.
 		return nativePrefix + "rowversion", nil
-	case "numeric":
-		// The same as decimal on SQL Server, but kept apart so a snapshot gives back what it read.
-		return fmt.Sprintf("%snumeric(%d,%d)", nativePrefix, t.Precision, t.Scale), nil
 	case "datetimeoffset":
 		return fmt.Sprintf("%sdatetimeoffset(%d)", nativePrefix, t.Scale), nil
 	case "char":

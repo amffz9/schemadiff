@@ -27,7 +27,8 @@ func TestYAMLTypeUnknown(t *testing.T) {
 }
 
 // typeCases lists every SQL Server type: how a column declares it, and how the YAML format
-// spells what the catalog then reports. The type test creates one column for each.
+// spells what the catalog then reports. The type test creates one column for each. The design's
+// table "How SQL Server types are written" says the same in words; change both together.
 var typeCases = []struct {
 	declared string
 	want     string
@@ -39,7 +40,7 @@ var typeCases = []struct {
 	{"bit", "bool"},
 	{"decimal(18)", "decimal(18,0)"},
 	{"decimal(19,4)", "decimal(19,4)"},
-	{"numeric(10,2)", "sqlserver:numeric(10,2)"},
+	{"numeric(10,2)", "decimal(10,2)"},
 	{"float", "float"},
 	{"float(53)", "float"},
 	{"float(24)", "sqlserver:real"},
@@ -80,7 +81,7 @@ var typeCases = []struct {
 	{"json", "sqlserver:json"},
 	{"vector(3)", "sqlserver:vector(3)"},
 	{"vector(1998)", "sqlserver:vector(1998)"},
-	{"sysname", "sqlserver:sysname"},
+	{"sysname", "string(128)"},
 	{"dbo.Email", "string(255)"}, // an alias type, created below
 }
 

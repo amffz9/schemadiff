@@ -75,7 +75,7 @@ func TestReadDatabase(t *testing.T) {
 				{Name: "customer_id", Type: "int", Nullable: true},
 				{Name: "status", Type: "string(20)"},
 				{Name: "total", Type: "decimal(19,4)"},
-				{Name: "total_with_tax", Type: "sqlserver:numeric(22,5)", Nullable: true, Computed: "([total]*(1.2))", Persisted: true},
+				{Name: "total_with_tax", Type: "decimal(22,5)", Nullable: true, Computed: "([total]*(1.2))", Persisted: true},
 			},
 			PrimaryKey: &model.Key{Name: model.Name{Name: "PK_Orders"}, Columns: []string{"region", "number"}},
 			Indexes: []model.Index{
