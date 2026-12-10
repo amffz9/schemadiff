@@ -94,3 +94,67 @@ func List(names []string, quote func(string) string) string {
 func String(text string) string {
 	return strings.ReplaceAll(text, "'", "''")
 }
+
+// Expr rewrites an expression another engine wrote so the target engine reads it: names quoted
+// with [brackets] or `backticks` are quoted with quote, and each function named in funcs is
+// renamed to its value there. String literals stay as they are. funcs should hold only names the
+// target engine lacks, so an expression already written for it comes through unchanged.
+func Expr(expr string, quote func(string) string, funcs map[string]string) string {
+	var b strings.Builder
+	for i := 0; i < len(expr); {
+		c := expr[i]
+		switch {
+		case c == '\'' || c == '"':
+			end := literalEnd(expr, i)
+			b.WriteString(expr[i:end])
+			i = end
+		case c == '[' || c == '`':
+			closing := byte(']')
+			if c == '`' {
+				closing = '`'
+			}
+			end := strings.IndexByte(expr[i+1:], closing)
+			if end < 0 {
+				b.WriteString(expr[i:])
+				return b.String()
+			}
+			b.WriteString(quote(expr[i+1 : i+1+end]))
+			i += end + 2
+		case isWordByte(c):
+			end := i
+			for end < len(expr) && isWordByte(expr[end]) {
+				end++
+			}
+			word := expr[i:end]
+			if to, ok := funcs[strings.ToLower(word)]; ok && strings.HasPrefix(strings.TrimLeft(expr[end:], " "), "(") {
+				word = to
+			}
+			b.WriteString(word)
+			i = end
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
+}
+
+// literalEnd finds the end of the string literal that starts at i, where a doubled quote stands
+// for one.
+func literalEnd(expr string, i int) int {
+	q := expr[i]
+	for j := i + 1; j < len(expr); j++ {
+		if expr[j] == q {
+			if j+1 < len(expr) && expr[j+1] == q {
+				j++
+				continue
+			}
+			return j + 1
+		}
+	}
+	return len(expr)
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c == '@' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}

@@ -21,45 +21,13 @@ var (
 // Warnings name what MySQL cannot hold and each choice it had to make.
 func CreateScript(tables []model.Table) (string, []string) {
 	var s sqlscript.Script
+	warnSchemas(&s, tables)
 	for _, t := range tables {
 		table := tableLabel(t)
-		if t.Schema != "" {
-			s.Warn(table, "MySQL has no schemas; the table is created in the current database")
-		}
 		for _, u := range t.Unsupported {
 			s.Comment("%s: not created: %s", table, u)
 		}
-		var lines []string
-		for _, c := range t.Columns {
-			line, err := columnSQL(c)
-			if err != nil {
-				s.Warn(table, "column %s: %v", c.Name, err)
-				line = fmt.Sprintf("%s /* %v */", quote(c.Name), err)
-			}
-			if c.Collation != "" && c.Collation != strings.ToLower(c.Collation) {
-				s.Warn(table, "column %s: collation %s is not a MySQL collation; left out", c.Name, c.Collation)
-			}
-			lines = append(lines, line)
-		}
-		if pk := t.PrimaryKey; pk != nil {
-			lines = append(lines, "PRIMARY KEY "+columnList(pk.Columns))
-		}
-		for _, u := range t.Uniques {
-			lines = append(lines, words(constraint(u.Name), "UNIQUE", columnList(u.Columns)))
-		}
-		for _, ck := range t.Checks {
-			lines = append(lines, checkSQL(ck))
-		}
-		for _, ix := range t.Indexes {
-			if ix.Filter != "" {
-				s.Warn(table, "index %s has a filter, which MySQL does not have; left out", ix.Name)
-				continue
-			}
-			if len(ix.Include) > 0 {
-				s.Warn(table, "index %s: MySQL has no included columns; created without them", ix.Name)
-			}
-			lines = append(lines, indexDef(ix))
-		}
+		lines := append(columnLines(&s, t), keyLines(&s, t)...)
 		s.Statement("CREATE TABLE %s (\n    %s\n)", quote(t.Name), strings.Join(lines, ",\n    "))
 		s.Blank()
 	}
@@ -72,6 +40,130 @@ func CreateScript(tables []model.Table) (string, []string) {
 		}
 	}
 	return s.Result()
+}
+
+// columnLines writes the column definitions of a CREATE TABLE. A column whose type MySQL lacks
+// is written with the reason in a comment where its type would be, so the script fails there
+// rather than make the table without it.
+func columnLines(s *sqlscript.Script, t model.Table) []string {
+	table := tableLabel(t)
+	var lines []string
+	for _, c := range t.Columns {
+		line, err := columnSQL(c)
+		if err != nil {
+			s.Warn(table, "column %s: %v", c.Name, err)
+			line = fmt.Sprintf("%s /* %v */", quote(c.Name), err)
+		}
+		warnConversion(s, table, c)
+		if c.Collation != "" && c.Collation != strings.ToLower(c.Collation) {
+			s.Warn(table, "column %s: collation %s is not a MySQL collation; left out", c.Name, c.Collation)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// keyLines writes the keys, checks and indexes of a CREATE TABLE.
+func keyLines(s *sqlscript.Script, t model.Table) []string {
+	table := tableLabel(t)
+	var lines []string
+	if pk := t.PrimaryKey; pk != nil {
+		lines = append(lines, "PRIMARY KEY "+columnList(pk.Columns))
+	}
+	for _, u := range t.Uniques {
+		lines = append(lines, words(constraint(u.Name), "UNIQUE", columnList(u.Columns)))
+	}
+	for _, ck := range t.Checks {
+		lines = append(lines, checkSQL(ck))
+	}
+	var leads []string
+	for _, ix := range t.Indexes {
+		if ix.Filter != "" {
+			s.Warn(table, "index %s has a filter, which MySQL does not have; left out", ix.Name)
+			continue
+		}
+		if len(ix.Include) > 0 {
+			s.Warn(table, "index %s: MySQL has no included columns; created without them", ix.Name)
+		}
+		lines = append(lines, indexDef(ix))
+		leads = append(leads, ix.Columns[0].Name)
+	}
+	if col, ok := unkeyedIdentity(t, leads); ok {
+		s.Warn(table, "column %s: MySQL needs a key that starts with an AUTO_INCREMENT column; the script adds one", col)
+		lines = append(lines, "KEY "+columnList([]string{col}))
+	}
+	return lines
+}
+
+// unkeyedIdentity finds an AUTO_INCREMENT column that no key or index starts with; MySQL refuses
+// such a table. leads are the first columns of the indexes the script makes.
+func unkeyedIdentity(t model.Table, leads []string) (string, bool) {
+	for _, c := range t.Columns {
+		if c.Identity == nil {
+			continue
+		}
+		starts := append([]string(nil), leads...)
+		if t.PrimaryKey != nil {
+			starts = append(starts, t.PrimaryKey.Columns[0])
+		}
+		for _, u := range t.Uniques {
+			starts = append(starts, u.Columns[0])
+		}
+		for _, name := range starts {
+			if strings.EqualFold(name, c.Name) {
+				return "", false
+			}
+		}
+		return c.Name, true
+	}
+	return "", false
+}
+
+// warnSchemas warns once for each schema the tables come from, as MySQL has none, and for each
+// table whose name another schema's table already has.
+func warnSchemas(s *sqlscript.Script, tables []model.Table) {
+	counts := map[string]int{}
+	var order []string
+	first := map[string]model.Table{}
+	for _, t := range tables {
+		if t.Schema == "" {
+			continue
+		}
+		if other, ok := first[strings.ToLower(t.Name)]; ok {
+			s.Warn(tableLabel(t), "%s has the same name in MySQL, so the script cannot create both", tableLabel(other))
+		} else {
+			first[strings.ToLower(t.Name)] = t
+		}
+		if counts[t.Schema] == 0 {
+			order = append(order, t.Schema)
+		}
+		counts[t.Schema]++
+	}
+	for _, schema := range order {
+		s.Warn("schema "+schema, "MySQL has no schemas; its %s created in the current database",
+			pick(counts[schema], "table is", fmt.Sprintf("%d tables are", counts[schema])))
+	}
+}
+
+// pick chooses the text for one or for any other number.
+func pick(n int, one, other string) string {
+	if n == 1 {
+		return one
+	}
+	return other
+}
+
+// warnConversion warns when a column's type comes from another engine and loses something on
+// the way, or keeps less of a second than it had.
+func warnConversion(s *sqlscript.Script, table string, c model.Column) {
+	if typ, note, ok := convert(c.Type); ok && note != "" {
+		s.Warn(table, "column %s: %s becomes %s: %s", c.Name, c.Type, typ, note)
+	}
+	if m := typeRE.FindStringSubmatch(c.Type); m != nil && m[1] == "" && (m[2] == "time" || m[2] == "datetime") {
+		if _, note := clampFraction(m[2], m[4]); note != "" {
+			s.Warn(table, "column %s: %s", c.Name, note)
+		}
+	}
 }
 
 func tableLabel(t model.Table) string {
@@ -99,7 +191,7 @@ func constraint(n model.Name) string {
 
 // checkSQL writes a check as CREATE TABLE and ALTER TABLE ADD take it.
 func checkSQL(ck model.Check) string {
-	return words(constraint(ck.Name), "CHECK ("+ck.Expression+")", when(ck.Disabled, "NOT ENFORCED"))
+	return words(constraint(ck.Name), "CHECK ("+rewrite(ck.Expression)+")", when(ck.Disabled, "NOT ENFORCED"))
 }
 
 // modifySQL restates a column that exists for MODIFY COLUMN. MODIFY replaces the whole definition,
@@ -143,7 +235,7 @@ func columnLine(c model.Column, typ, spelled string) string {
 		if c.Persisted {
 			stored = "STORED"
 		}
-		computed = "AS (" + c.Computed + ") " + stored
+		computed = "AS (" + rewrite(c.Computed) + ") " + stored
 	}
 	nullability := "NOT NULL"
 	if c.Nullable {
@@ -160,7 +252,7 @@ var literal = regexp.MustCompile(`^('([^']|'')*'|-?[0-9.]+|null)$`)
 // precision, true and false become 1 and 0, and any other expression is put in brackets, as
 // MySQL requires.
 func defaultSQL(expr, typ string) string {
-	e := strings.TrimSpace(expr)
+	e := rewrite(strings.TrimSpace(expr))
 	lower := strings.ToLower(strings.Trim(e, "()"))
 	if lower == "getdate" || lower == "sysdatetime" || lower == "sysdatetimeoffset" || lower == "now" {
 		lower = "now"
@@ -176,10 +268,47 @@ func defaultSQL(expr, typ string) string {
 	case "false":
 		return "0"
 	}
+	if bracedUUID.MatchString(e) {
+		// SQL Server takes a uuid with braces, which do not fit MySQL's char(36).
+		return "'" + strings.Trim(e, "'{}") + "'"
+	}
 	if literal.MatchString(strings.ToLower(e)) || strings.HasPrefix(strings.ToUpper(e), "CURRENT_TIMESTAMP") {
 		return e
 	}
-	return "(" + e + ")"
+	return "(" + unwrap(e) + ")"
+}
+
+// bracedUUID matches a uuid literal written in braces.
+var bracedUUID = regexp.MustCompile(`^'\{[0-9A-Fa-f-]{36}\}'$`)
+
+// unwrap takes off the brackets around a whole expression, as SQL Server stores defaults such as
+// ((0)) and (getdate()).
+func unwrap(e string) string {
+	for len(e) > 1 && e[0] == '(' && closingBracket(e) == len(e)-1 {
+		e = strings.TrimSpace(e[1 : len(e)-1])
+	}
+	return e
+}
+
+// closingBracket finds the bracket that closes the one e starts with, outside string literals.
+func closingBracket(e string) int {
+	depth := 0
+	inString := false
+	for i := 0; i < len(e); i++ {
+		switch c := e[i]; {
+		case c == '\'':
+			inString = !inString
+		case inString:
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 var typeRE = regexp.MustCompile(`^([a-z_0-9]+:)?([a-z_0-9]+)(\(([^()]*)\))?(.*)$`)
@@ -194,6 +323,9 @@ func sqlType(yamlType string) (string, error) {
 		return "", fmt.Errorf("unknown type %q", yamlType)
 	}
 	if m[1] != "" {
+		if typ, _, ok := convert(yamlType); ok {
+			return typ, nil
+		}
 		return "", fmt.Errorf("%s has no MySQL type", yamlType)
 	}
 	name, sized, size, word := m[2], m[3] != "", m[4], strings.TrimSpace(m[5])
@@ -218,10 +350,9 @@ func sqlType(yamlType string) (string, error) {
 		return "double", nil
 	case "decimal":
 		return orDefault("decimal", "(10,0)"), nil
-	case "time":
-		return orDefault("time", ""), nil
-	case "datetime":
-		return orDefault("datetime", ""), nil
+	case "time", "datetime":
+		size, _ = clampFraction(name, size)
+		return orDefault(name, ""), nil
 	case "string":
 		if !sized || size == "max" {
 			return "longtext" + charset, nil
@@ -260,6 +391,7 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 			s.Manual(label, "add column %s: %v", c.Name, err)
 			continue
 		}
+		warnConversion(&s, label, c)
 		s.Statement("ALTER TABLE %s ADD COLUMN %s", table, line)
 	}
 	for _, c := range p.AlterColumns {
@@ -345,7 +477,9 @@ func cannotModify(dep diff.Dependents) error {
 // fkSQL writes the ALTER TABLE statement that adds a foreign key.
 func fkSQL(t model.Table, fk model.ForeignKey) string {
 	ref := quote(fk.RefTable)
-	if fk.RefSchema != "" && fk.RefSchema != t.Schema {
+	if fk.RefSchema != "" && t.Schema == "" {
+		// A MySQL table that references another database. Tables from an engine with schemas
+		// all land in one database, so a schema there names nothing.
 		ref = quote(fk.RefSchema) + "." + ref
 	}
 	return words("ALTER TABLE", quote(t.Name), "ADD", constraint(fk.Name), "FOREIGN KEY", columnList(fk.Columns),

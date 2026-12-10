@@ -35,3 +35,19 @@ func TestWords(t *testing.T) {
 		t.Errorf("String = %q", got)
 	}
 }
+
+func TestExpr(t *testing.T) {
+	quote := func(s string) string { return "<" + s + ">" }
+	funcs := map[string]string{"newid": "uuid", "len": "char_length"}
+	for in, want := range map[string]string{
+		"[a] > 0 AND `b` < 1":            "<a> > 0 AND <b> < 1",
+		"[a] <> N'[x]' AND len([a]) > 0": "<a> <> N'[x]' AND char_length(<a>) > 0",
+		"newid ()":                       "uuid ()",
+		"newid_x() + len":                "newid_x() + len",
+		"'it''s [here]'":                 "'it''s [here]'",
+	} {
+		if got := Expr(in, quote, funcs); got != want {
+			t.Errorf("Expr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

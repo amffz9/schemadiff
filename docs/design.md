@@ -323,6 +323,57 @@ The same rules hold for MySQL, and its own type test checks each row against a r
 | `enum(...)`, `set(...)` | `mysql:enum('a','b')`, `mysql:set('a','b')`, values as declared |
 | `geometry`, `point` and the other spatial types | `mysql:geometry` and the like |
 
+### Writing for another engine
+
+`sql --engine` writes a schema for the other engine. A portable type is written as that engine's
+own. A native type becomes the closest type that holds the same values, and the script warns
+whenever the conversion loses something. Tested by converting a large SQL Server schema to MySQL,
+and a MySQL schema to SQL Server, then running each script on the other engine.
+
+| SQL Server native | MySQL |
+| --- | --- |
+| `datetime`, `smalldatetime` | `datetime(3)`, `datetime` |
+| `tinyint` | `tinyint unsigned` |
+| `money`, `smallmoney` | `decimal(19,4)`, `decimal(10,4)` |
+| `real` | `float` |
+| `char(n)`, `nchar(n)`, `varchar(n)` | `char(n)`, `char(n)`, `varchar(n)` |
+| `text`, `ntext`, `varchar(max)`, `image` | `longtext`, `longblob` |
+| `xml` | `longtext`, with a warning: nothing checks it is XML |
+| `geometry`, `geography` | `geometry`, with a warning: spatial functions differ, and geography measures on the earth's surface |
+| `rowversion` | `binary(8)`, with a warning: MySQL does not change it when the row changes |
+| `datetime(7)`, `time(7)` | 6 digits of a second, with a warning |
+
+| MySQL native | SQL Server |
+| --- | --- |
+| `tinyint`, `tinyint unsigned` | `smallint`, `tinyint` |
+| `int unsigned`, `bigint unsigned` | `bigint`, `decimal(20,0)` |
+| `mediumint`, `year` | `int`, `smallint` |
+| `float` | `real` |
+| `char(n)` | `nvarchar(n)`: MySQL hands values back without padding, and a char column may reference a varchar one |
+| `text` and its sizes, `blob` and its sizes | `nvarchar(max)` or `nvarchar(255)`, `varbinary(max)` or `varbinary(255)` |
+| `timestamp(n)` | `datetime2(n)`, with a warning: MySQL converts time zones |
+| `json` | `nvarchar(max)`, with a warning: nothing checks it is JSON |
+| `bit(1)` | `bit` |
+| the spatial types | `geometry`, with a warning |
+
+The rest are left for a person: `enum`, `set` and wider `bit` on MySQL; `hierarchyid`,
+`sql_variant`, `datetimeoffset` and `vector` on SQL Server. A column with such a type is written
+with the reason where its type would be, so the script stops there instead of making the table
+without the column.
+
+- **Strings** longer than SQL Server's longest sized type (4000 for `nvarchar`, 8000 for `varchar`)
+  become `max`.
+- **Expressions** in checks, defaults and computed columns keep their meaning: identifiers quoted
+  with brackets or backticks get the target's quoting, and functions the target lacks are renamed
+  (`newid` and `uuid`, `getdate` and `now`, `len` and `char_length`, `isjson` and `json_valid`, and
+  a few more). SQL Server's `CONVERT(type, value)` becomes MySQL's `CAST(value AS type)`. Anything
+  else is written as it was, and the target engine reports it.
+- **Collations** of the other engine are left out, with a warning.
+- **Schemas:** MySQL has none, so the script warns once per schema, and names any two tables that
+  would end up with the same name. Foreign keys between schemas reference the table by name alone.
+- **Auto-increment:** MySQL needs a key that starts with an `AUTO_INCREMENT` column; when the source
+  has none, the script adds one and says so.
+
 ### Snapshot details
 
 A snapshot writes everything the reader models and stays in the compact form wherever that loses

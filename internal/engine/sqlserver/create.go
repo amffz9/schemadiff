@@ -3,6 +3,7 @@ package sqlserver
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/amffz9/schemadiff/internal/diff"
@@ -37,24 +38,7 @@ func CreateScript(tables []model.Table) (string, []string) {
 		for _, u := range t.Unsupported {
 			s.Comment("%s: not created: %s", table, u)
 		}
-		var lines []string
-		for _, c := range t.Columns {
-			line, err := columnSQL(c)
-			if err != nil {
-				s.Warn(table, "column %s: %v", c.Name, err)
-				line = fmt.Sprintf("%s /* %v */", quoteName(c.Name), err)
-			}
-			lines = append(lines, line)
-		}
-		if pk := t.PrimaryKey; pk != nil {
-			lines = append(lines, words(constraint(pk.Name), "PRIMARY KEY", clustered(pk.Clustered), columnList(pk.Columns)))
-		}
-		for _, u := range t.Uniques {
-			lines = append(lines, words(constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
-		}
-		for _, ck := range t.Checks {
-			lines = append(lines, words(constraint(ck.Name), "CHECK ("+ck.Expression+")"))
-		}
+		lines := append(columnLines(&s, t), keyLines(t)...)
 		s.Statement("CREATE TABLE %s (\n    %s\n)", table, strings.Join(lines, ",\n    "))
 
 		for _, ck := range t.Checks {
@@ -86,6 +70,21 @@ func CreateScript(tables []model.Table) (string, []string) {
 		}
 	}
 	return s.Result()
+}
+
+// warnConversion warns when a column's type comes from another engine and loses something on
+// the way.
+func warnConversion(s *sqlscript.Script, table string, c model.Column) {
+	if typ, note, ok := convert(c.Type); ok && note != "" {
+		s.Warn(table, "column %s: %s becomes %s: %s", c.Name, c.Type, typ, note)
+	}
+	base, word, _ := strings.Cut(c.Type, " ")
+	if m := typeRE.FindStringSubmatch(base); m != nil && m[1] == "" && (m[2] == "string" || m[2] == "binary") {
+		if sqlName := stringName(m[2], word); tooLong(sqlName, m[4]) {
+			s.Warn(table, "column %s: %s becomes %s(max), as a sized %s holds at most %d",
+				c.Name, base, sqlName, sqlName, longest[sqlName])
+		}
+	}
 }
 
 // indexName makes up a name for an index that has none, IX_Table_columns, that no other index of
@@ -140,6 +139,62 @@ func constraint(n model.Name) string {
 	return "CONSTRAINT " + quoteName(n.Name)
 }
 
+// columnLines writes the column definitions of a CREATE TABLE. A column whose type SQL Server
+// lacks is written with the reason in a comment where its type would be, so the script fails
+// there rather than make the table without it.
+func columnLines(s *sqlscript.Script, t model.Table) []string {
+	table := qualified(t)
+	var lines []string
+	for _, c := range t.Columns {
+		line, err := columnSQL(c)
+		if err != nil {
+			s.Warn(table, "column %s: %v", c.Name, err)
+			line = fmt.Sprintf("%s /* %v */", quoteName(c.Name), err)
+		}
+		warnConversion(s, table, c)
+		lines = append(lines, line)
+	}
+	warnCollations(s, table, t.Columns)
+	return lines
+}
+
+// keyLines writes the keys and checks of a CREATE TABLE.
+func keyLines(t model.Table) []string {
+	var lines []string
+	if pk := t.PrimaryKey; pk != nil {
+		lines = append(lines, words(constraint(pk.Name), "PRIMARY KEY", clustered(pk.Clustered), columnList(pk.Columns)))
+	}
+	for _, u := range t.Uniques {
+		lines = append(lines, words(constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
+	}
+	for _, ck := range t.Checks {
+		lines = append(lines, words(constraint(ck.Name), "CHECK ("+rewrite(ck.Expression)+")"))
+	}
+	return lines
+}
+
+// warnCollations warns once for a table whose columns have MySQL collations, which columnSQL
+// leaves out.
+func warnCollations(s *sqlscript.Script, table string, cols []model.Column) {
+	n := 0
+	for _, c := range cols {
+		if isMySQLCollation(c.Collation) {
+			n++
+		}
+	}
+	switch {
+	case n == 1:
+		s.Warn(table, "a column has a MySQL collation, which SQL Server lacks; left out")
+	case n > 1:
+		s.Warn(table, "%d columns have MySQL collations, which SQL Server lacks; left out", n)
+	}
+}
+
+// isMySQLCollation tells MySQL's collation names, which are lower case, from SQL Server's.
+func isMySQLCollation(name string) bool {
+	return name != "" && name == strings.ToLower(name)
+}
+
 func nullability(nullable bool) string {
 	if nullable {
 		return "NULL"
@@ -149,7 +204,7 @@ func nullability(nullable bool) string {
 
 func columnSQL(c model.Column) (string, error) {
 	if c.Computed != "" {
-		return words(quoteName(c.Name), "AS ("+c.Computed+")",
+		return words(quoteName(c.Name), "AS ("+rewrite(c.Computed)+")",
 			when(c.Persisted, "PERSISTED"), when(c.Persisted && !c.Nullable, "NOT NULL")), nil
 	}
 	typ, err := sqlType(c.Type)
@@ -161,7 +216,7 @@ func columnSQL(c model.Column) (string, error) {
 		identity = fmt.Sprintf("IDENTITY(%s,%s)", id.Seed, id.Increment)
 	}
 	return words(quoteName(c.Name), typ,
-		when(c.Collation != "", "COLLATE "+c.Collation),
+		when(c.Collation != "" && !isMySQLCollation(c.Collation), "COLLATE "+c.Collation),
 		identity,
 		nullability(c.Nullable),
 		when(c.Default != "", "DEFAULT ("+defaultSQL(c.Default, typ)+")"),
@@ -196,7 +251,7 @@ func defaultSQL(expr, typ string) string {
 	case "false":
 		return "0"
 	}
-	return expr
+	return rewrite(expr)
 }
 
 // currentTime matches other engines' spellings of the current time, which SQL Server lacks.
@@ -221,6 +276,9 @@ func sqlType(yamlType string) (string, error) {
 		return base[len(engine):], nil
 	}
 	if engine != "" {
+		if typ, _, ok := convert(yamlType); ok {
+			return typ, nil
+		}
 		return "", fmt.Errorf("%s has no SQL Server type", yamlType)
 	}
 	orDefault := func(sqlName, def string) string {
@@ -244,15 +302,35 @@ func sqlType(yamlType string) (string, error) {
 		return orDefault("time", "(7)"), nil
 	case "datetime":
 		return orDefault("datetime2", "(7)"), nil
-	case "string":
-		if word == "8bit" {
-			return orDefault("varchar", "(max)"), nil
+	case "string", "binary":
+		sqlName := stringName(name, word)
+		if tooLong(sqlName, size) {
+			return sqlName + "(max)", nil
 		}
-		return orDefault("nvarchar", "(max)"), nil
-	case "binary":
-		return orDefault("varbinary", "(max)"), nil
+		return orDefault(sqlName, "(max)"), nil
 	}
 	return "", fmt.Errorf("unknown type %q", yamlType)
+}
+
+// stringName is SQL Server's variable-length type for a string or binary: nvarchar for Unicode
+// text, varchar for 8-bit text, varbinary for bytes.
+func stringName(name, word string) string {
+	switch {
+	case name == "binary":
+		return "varbinary"
+	case word == "8bit":
+		return "varchar"
+	}
+	return "nvarchar"
+}
+
+// longest is the most a sized variable-length type holds; anything longer needs max.
+var longest = map[string]int{"nvarchar": 4000, "varchar": 8000, "varbinary": 8000}
+
+// tooLong reports whether a size is more than the sized type holds, as another engine allows.
+func tooLong(sqlName, size string) bool {
+	n, err := strconv.Atoi(size)
+	return err == nil && n > longest[sqlName]
 }
 
 // indexSQL writes the CREATE INDEX statement for an index, under the given name.
@@ -306,6 +384,7 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 			s.Manual(table, "add column %s: %v", c.Name, err)
 			continue
 		}
+		warnConversion(&s, table, c)
 		if !c.Nullable && c.Default == "" && c.Identity == nil && c.Computed == "" {
 			s.Warn(table, "column %s is not null without a default, so adding it fails if the table has rows", c.Name)
 		}
@@ -512,7 +591,7 @@ func addUnique(s *sqlscript.Script, t model.Table, u model.Key) {
 
 // addCheck adds a check; a disabled one is added without checking the rows, then switched off.
 func addCheck(s *sqlscript.Script, t model.Table, ck model.Check) {
-	s.Statement("%s", words("ALTER TABLE", qualified(t), when(ck.Disabled, "WITH NOCHECK"), "ADD", constraint(ck.Name), "CHECK ("+ck.Expression+")"))
+	s.Statement("%s", words("ALTER TABLE", qualified(t), when(ck.Disabled, "WITH NOCHECK"), "ADD", constraint(ck.Name), "CHECK ("+rewrite(ck.Expression)+")"))
 	if ck.Disabled {
 		disable(s, t, "check", ck.Name, "added")
 	}

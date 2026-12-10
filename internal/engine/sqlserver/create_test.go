@@ -24,7 +24,7 @@ func TestSQLType(t *testing.T) {
 			t.Errorf("sqlType(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"mysql:tinytext", "strng(5)"} {
+	for _, bad := range []string{"mysql:bit(3)", "strng(5)"} {
 		if _, err := sqlType(bad); err == nil {
 			t.Errorf("sqlType(%q): want an error", bad)
 		}
@@ -39,12 +39,12 @@ func TestSQLType(t *testing.T) {
 
 func TestCreateScriptWarnings(t *testing.T) {
 	tbl := model.Table{Schema: "dbo", Name: "T",
-		Columns: []model.Column{{Name: "a", Type: "int"}, {Name: "b", Type: "mysql:tinytext"}},
+		Columns: []model.Column{{Name: "a", Type: "int"}, {Name: "b", Type: "mysql:bit(3)"}},
 		Indexes: []model.Index{{Columns: []model.IndexColumn{{Name: "a"}}}, {Columns: []model.IndexColumn{{Name: "a"}}, Filter: "a > 0"}},
 	}
 	script, warnings := CreateScript([]model.Table{tbl})
 	all := strings.Join(warnings, "\n")
-	if !strings.Contains(all, "column b: mysql:tinytext has no SQL Server type") ||
+	if !strings.Contains(all, "column b: mysql:bit(3) has no SQL Server type") ||
 		!strings.Contains(all, "created as IX_T_a") || !strings.Contains(script, "CREATE NONCLUSTERED INDEX [IX_T_a]") ||
 		!strings.Contains(script, "[IX_T_a_2]") {
 		t.Errorf("warnings:\n%s\nscript:\n%s", all, script)
