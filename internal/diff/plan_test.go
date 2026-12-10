@@ -126,3 +126,16 @@ func TestPlanAddsConstraints(t *testing.T) {
 		t.Errorf("plan = %+v", p)
 	}
 }
+
+func TestPlanCheckDependsOnWholeNames(t *testing.T) {
+	current := model.Table{Name: "T",
+		Columns: []model.Column{{Name: "qty", Type: "int"}, {Name: "max_qty", Type: "int"}},
+		Checks:  []model.Check{{Name: model.Name{Generated: true}, Expression: "([max_qty]>(0))"}},
+	}
+	desired := current
+	desired.Columns = []model.Column{{Name: "qty", Type: "bigint"}, {Name: "max_qty", Type: "bigint"}}
+	p := Plan(desired, current, Options{})
+	if len(p.AlterColumns) != 1 || p.AlterColumns[0].Name != "qty" {
+		t.Errorf("alter = %+v; want qty only, as the check names max_qty", p.AlterColumns)
+	}
+}

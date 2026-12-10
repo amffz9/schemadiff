@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -212,14 +213,21 @@ func usedColumns(t model.Table) map[string]bool {
 	}
 	for _, ck := range t.Checks {
 		used[ck.Column] = true
+		words := map[string]bool{}
+		for _, w := range nameWord.FindAllString(normExpr(ck.Expression), -1) {
+			words[w] = true
+		}
 		for _, c := range t.Columns {
-			if strings.Contains(normExpr(ck.Expression), strings.ToLower(c.Name)) {
+			if words[strings.ToLower(c.Name)] {
 				used[c.Name] = true
 			}
 		}
 	}
 	return used
 }
+
+// nameWord is a name as it appears in a normalized expression.
+var nameWord = regexp.MustCompile(`[\p{L}_][\p{L}\p{N}_$#@]*`)
 
 // widerInts orders the integer types by size.
 var widerInts = map[string]int{"sqlserver:tinyint": 1, "mysql:tinyint": 1, "smallint": 2, "mysql:mediumint": 3, "int": 4, "bigint": 8}
