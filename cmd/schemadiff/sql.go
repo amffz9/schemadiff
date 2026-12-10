@@ -34,6 +34,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	chosen := append([]string(nil), dbs...)
 	load := func(arg string) (*source, error) {
 		if isFolder(arg) {
 			s, err := loadFolder(arg)
@@ -59,6 +60,11 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if target != nil {
+		narrow(chosen, from, target)
+	} else {
+		narrow(chosen, from)
+	}
 	differing := 0
 	for _, name := range sortedNames(from.dbs) {
 		tables := from.dbs[name].Tables

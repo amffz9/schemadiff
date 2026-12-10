@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/amffz9/schemadiff/internal/model"
@@ -349,15 +350,26 @@ func identity(id *model.Identity) string {
 }
 
 // synonyms are types that are the same type under two names.
-var synonyms = map[string]string{"sqlserver:numeric": "decimal"}
+var synonyms = map[string]string{
+	"sqlserver:numeric":   "decimal",
+	"sqlserver:timestamp": "sqlserver:rowversion",
+	"sqlserver:sysname":   "string(128)",
+}
 
 var sizeRE = regexp.MustCompile(`^([a-z:_0-9]+)(\(([^)]*)\))?(.*)$`)
 
 // sameType reports whether two YAML types match. A type without a size matches the same type of
-// any size, and a type's synonym matches it.
+// any size, a type's synonym matches it, a decimal's scale defaults to 0, and a string marked
+// any matches a string of either kind.
 func sameType(a, b string) bool {
 	if a == b {
 		return true
+	}
+	if t, ok := synonyms[a]; ok {
+		a = t
+	}
+	if t, ok := synonyms[b]; ok {
+		b = t
 	}
 	ma, mb := sizeRE.FindStringSubmatch(a), sizeRE.FindStringSubmatch(b)
 	if ma == nil || mb == nil {
@@ -369,48 +381,99 @@ func sameType(a, b string) bool {
 		}
 		return s
 	}
-	if base(ma[1]) != base(mb[1]) || strings.TrimSpace(ma[4]) != strings.TrimSpace(mb[4]) {
+	if base(ma[1]) != base(mb[1]) {
 		return false
 	}
-	return ma[2] == "" || mb[2] == "" || ma[3] == mb[3]
+	wa, wb := strings.TrimSpace(ma[4]), strings.TrimSpace(mb[4])
+	if wa != wb && wa != "any" && wb != "any" {
+		return false
+	}
+	size := func(m []string) string {
+		if base(m[1]) == "decimal" && m[3] != "" && !strings.Contains(m[3], ",") {
+			return m[3] + ",0"
+		}
+		return m[3]
+	}
+	return ma[2] == "" || mb[2] == "" || size(ma) == size(mb)
 }
 
 var (
 	spaces      = regexp.MustCompile(`\s+`)
-	bracketed   = regexp.MustCompile(`\[([^\]]*)\]`)
+	bracketed   = regexp.MustCompile("\\[([^\\]]*)\\]|`([^`]*)`")
 	numberParen = regexp.MustCompile(`\((-?[0-9.]+)\)`)
-	unicodeStr  = regexp.MustCompile(`(^|[^a-z0-9_])n'`)
+	literalMark = regexp.MustCompile("\x00([0-9]+)\x00")
 	nowCalls    = regexp.MustCompile(`^(getdate\(\)|sysdatetime\(\)|current_timestamp(\([0-6]?\))?|now\([0-6]?\))$`)
 )
 
 // normExpr puts an expression in a form where two ways of writing the same thing are equal:
-// lower case, no spaces, no brackets around names or numbers or the whole, N'x' as 'x', the
-// engine's current time as now, and true and false as 1 and 0.
+// lower case, no spaces, no brackets or backticks around names, no brackets around numbers or
+// the whole, N'x' as 'x', the engine's current time as now, and true and false as 1 and 0.
+// String literals keep their spaces and brackets; only their letter case is ignored.
 func normExpr(e string) string {
-	e = strings.ToLower(strings.TrimSpace(e))
-	e = bracketed.ReplaceAllString(e, "$1")
-	e = unicodeStr.ReplaceAllString(e, "$1'")
-	e = spaces.ReplaceAllString(e, "")
-	for inner := stripOuter(e); inner != e; inner = stripOuter(e) {
-		e = inner
+	code, literals := splitLiterals(strings.ToLower(strings.TrimSpace(e)))
+	code = bracketed.ReplaceAllString(code, "$1$2")
+	code = spaces.ReplaceAllString(code, "")
+	for inner := stripOuter(code); inner != code; inner = stripOuter(code) {
+		code = inner
 	}
-	if nowCalls.MatchString(e) {
+	if nowCalls.MatchString(code) {
 		return "now"
 	}
 	for {
-		next := numberParen.ReplaceAllString(stripOuter(e), "$1")
-		if next == e {
+		next := numberParen.ReplaceAllString(stripOuter(code), "$1")
+		if next == code {
 			break
 		}
-		e = next
+		code = next
 	}
-	switch {
-	case e == "true":
+	switch code {
+	case "true":
 		return "1"
-	case e == "false":
+	case "false":
 		return "0"
 	}
-	return e
+	return literalMark.ReplaceAllStringFunc(code, func(m string) string {
+		n, _ := strconv.Atoi(m[1 : len(m)-1])
+		return literals[n]
+	})
+}
+
+// splitLiterals takes the string literals out of an expression, leaving a numbered mark in
+// each one's place. A literal's N or n prefix is dropped.
+func splitLiterals(e string) (string, []string) {
+	var b strings.Builder
+	var literals []string
+	for i := 0; i < len(e); i++ {
+		start := i
+		if e[i] == 'n' && i+1 < len(e) && e[i+1] == '\'' && (i == 0 || !isNameByte(e[i-1])) {
+			i++
+		}
+		if e[i] != '\'' {
+			b.WriteByte(e[start])
+			i = start
+			continue
+		}
+		j := i + 1
+		for j < len(e) {
+			if e[j] == '\'' {
+				if j+1 < len(e) && e[j+1] == '\'' {
+					j += 2
+					continue
+				}
+				break
+			}
+			j++
+		}
+		end := min(j+1, len(e))
+		fmt.Fprintf(&b, "\x00%d\x00", len(literals))
+		literals = append(literals, e[i:end])
+		i = end - 1
+	}
+	return b.String(), literals
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }
 
 // stripOuter removes one pair of brackets around a whole expression.

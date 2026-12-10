@@ -24,6 +24,13 @@ func TestSameType(t *testing.T) {
 		{"sqlserver:numeric(10,2)", "decimal(10,3)", false},
 		{"datetime", "datetime(7)", true},
 		{"int", "bigint", false},
+		{"string(50) any", "string(50)", true},
+		{"string(50) any", "string(50) 8bit", true},
+		{"string(50) any", "string(60) 8bit", false},
+		{"decimal(10)", "decimal(10,0)", true},
+		{"decimal(10)", "decimal(10,2)", false},
+		{"sqlserver:timestamp", "sqlserver:rowversion", true},
+		{"sqlserver:sysname", "string(128)", true},
 	}
 	for _, tt := range tests {
 		if got := sameType(tt.a, tt.b); got != tt.want {
@@ -54,6 +61,23 @@ func TestNormExpr(t *testing.T) {
 		// Letter case is ignored, per the design, even inside strings.
 	} else {
 		t.Error("letter case should be ignored")
+	}
+	different := [][2]string{
+		{"([flag] IN ('Y','N'))", "[flag] IN ('Y','')"},
+		{"(N'N')", "''"},
+		{"([code] LIKE '[ab]%')", "code LIKE 'ab%'"},
+		{"'a b'", "'ab'"},
+		{"'(1)'", "'1'"},
+	}
+	for _, p := range different {
+		if normExpr(p[0]) == normExpr(p[1]) {
+			t.Errorf("%q and %q should differ: both %q", p[0], p[1], normExpr(p[0]))
+		}
+	}
+	for _, p := range [][2]string{{"(N'N')", "'N'"}, {"(N'it''s')", "'it''s'"}, {"`total` > 0", "[total]>(0)"}} {
+		if normExpr(p[0]) != normExpr(p[1]) {
+			t.Errorf("%q and %q should match: %q vs %q", p[0], p[1], normExpr(p[0]), normExpr(p[1]))
+		}
 	}
 	if normExpr("((1))") == normExpr("((2))") {
 		t.Error("different numbers matched")

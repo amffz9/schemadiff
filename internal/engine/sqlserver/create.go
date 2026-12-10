@@ -60,6 +60,10 @@ func CreateScript(tables []model.Table) (string, []string) {
 				fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(ck.Name.Name))
 			}
 		}
+		used := map[string]bool{}
+		for _, ix := range t.Indexes {
+			used[strings.ToLower(ix.Name)] = true
+		}
 		for _, ix := range t.Indexes {
 			name := ix.Name
 			if name == "" {
@@ -67,7 +71,12 @@ func CreateScript(tables []model.Table) (string, []string) {
 				for _, c := range ix.Columns {
 					cols = append(cols, c.Name)
 				}
-				name = "IX_" + t.Name + "_" + strings.Join(cols, "_")
+				base := "IX_" + t.Name + "_" + strings.Join(cols, "_")
+				name = base
+				for n := 2; used[strings.ToLower(name)]; n++ {
+					name = fmt.Sprintf("%s_%d", base, n)
+				}
+				used[strings.ToLower(name)] = true
 				warn(t, "an index without a name is created as %s", name)
 			}
 			var cols []string
@@ -191,7 +200,10 @@ func columnSQL(c model.Column) (string, error) {
 func defaultSQL(expr, typ string) string {
 	switch strings.ToLower(strings.TrimSpace(expr)) {
 	case "now":
-		if strings.HasPrefix(typ, "datetime2") || strings.HasPrefix(typ, "datetimeoffset") {
+		if strings.HasPrefix(typ, "datetimeoffset") {
+			return "sysdatetimeoffset()"
+		}
+		if strings.HasPrefix(typ, "datetime2") {
 			return "sysdatetime()"
 		}
 		return "getdate()"

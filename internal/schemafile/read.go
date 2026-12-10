@@ -2,6 +2,7 @@ package schemafile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/amffz9/schemadiff/internal/model"
@@ -45,8 +46,7 @@ func errAt(n *yaml.Node, format string, args ...any) error {
 }
 
 func (r *tableReader) read(root *yaml.Node) error {
-	for i := 0; i < len(root.Content); i += 2 {
-		k, v := root.Content[i], root.Content[i+1]
+	err := eachKey(root, func(_ string, k, v *yaml.Node) error {
 		var err error
 		switch k.Value {
 		case "table":
@@ -78,8 +78,17 @@ func (r *tableReader) read(root *yaml.Node) error {
 		default:
 			err = errAt(k, "unknown key %q", k.Value)
 		}
-		if err != nil {
-			return err
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	// A primary key's columns cannot hold nulls, whether or not the file says not null.
+	if pk := r.t.PrimaryKey; pk != nil {
+		for i, c := range r.t.Columns {
+			if slices.Contains(pk.Columns, c.Name) {
+				r.t.Columns[i].Nullable = false
+			}
 		}
 	}
 	if r.t.Name == "" {
@@ -132,8 +141,14 @@ func eachKey(n *yaml.Node, f func(key string, k, v *yaml.Node) error) error {
 	if n.Kind != yaml.MappingNode {
 		return errAt(n, "expected a mapping")
 	}
+	seen := map[string]bool{}
 	for i := 0; i < len(n.Content); i += 2 {
-		if err := f(n.Content[i].Value, n.Content[i], n.Content[i+1]); err != nil {
+		k := n.Content[i]
+		if seen[k.Value] {
+			return errAt(k, "%s appears twice", k.Value)
+		}
+		seen[k.Value] = true
+		if err := f(k.Value, k, n.Content[i+1]); err != nil {
 			return err
 		}
 	}
@@ -327,6 +342,15 @@ func (r *tableReader) columnLong(col *model.Column, n *yaml.Node) error {
 // key reads a primary_key or one item of uniques.
 func (r *tableReader) key(n *yaml.Node, primary bool) (model.Key, error) {
 	k := model.Key{Name: unnamed, Clustered: primary}
+	if n.Kind == yaml.SequenceNode {
+		// The short form: just the columns.
+		var err error
+		k.Columns, err = stringList(n)
+		if err == nil && len(k.Columns) == 0 {
+			err = errAt(n, "a key needs columns")
+		}
+		return k, err
+	}
 	err := eachKey(n, func(key string, kn, v *yaml.Node) error {
 		var err error
 		switch key {

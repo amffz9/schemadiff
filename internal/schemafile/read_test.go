@@ -137,3 +137,25 @@ func TestReadMySQLTypeWords(t *testing.T) {
 		t.Errorf("b = %+v", got)
 	}
 }
+
+func TestReadPrimaryKeyAndRepeats(t *testing.T) {
+	tbl, err := ReadTableFile([]byte("table: T\ncolumns:\n  a: int\n  b: int\n  c: int\nprimary_key: [a, b]\n"), "dbo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pk := tbl.PrimaryKey; pk == nil || len(pk.Columns) != 2 || !pk.Clustered {
+		t.Errorf("primary key = %+v", pk)
+	}
+	if tbl.Columns[0].Nullable || tbl.Columns[1].Nullable || !tbl.Columns[2].Nullable {
+		t.Errorf("key columns should be not null, others nullable: %+v", tbl.Columns)
+	}
+	for _, data := range []string{
+		"table: T\ncolumns:\n  a: int\n  a: bigint\n",
+		"table: T\ntable: U\ncolumns:\n  a: int\n",
+		"table: T\ncolumns:\n  a: int\ncolumns:\n  b: int\n",
+	} {
+		if _, err := ReadTableFile([]byte(data), "dbo"); err == nil || !strings.Contains(err.Error(), "appears twice") {
+			t.Errorf("err = %v, want appears twice for:\n%s", err, data)
+		}
+	}
+}

@@ -80,10 +80,30 @@ func checkReplaceable(dir string) error {
 			Snapshot *struct{} `yaml:"snapshot"`
 		}
 		if yaml.Load(data, &m) == nil && m.Snapshot != nil {
-			return nil
+			return onlySnapshotFiles(dir)
 		}
 	}
 	return fmt.Errorf("%s is not empty and does not hold a snapshot; choose another folder", dir)
+}
+
+// onlySnapshotFiles refuses a snapshot folder that someone has added other files to, since
+// replacing the snapshot would delete them.
+func onlySnapshotFiles(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		switch {
+		case rel == "." || rel == ManifestName:
+			return nil
+		case d.IsDir() && !strings.HasPrefix(d.Name(), "."):
+			return nil
+		case d.Type().IsRegular() && strings.HasSuffix(d.Name(), ".yaml") && strings.Contains(rel, string(filepath.Separator)):
+			return nil
+		}
+		return fmt.Errorf("%s holds %s, which is not part of a snapshot and would be deleted; move it or choose another folder", dir, rel)
+	})
 }
 
 func writeFiles(dir string, s Snapshot) error {

@@ -62,6 +62,27 @@ func TestWriteSnapshotRefusesOtherFolders(t *testing.T) {
 	}
 }
 
+func TestWriteSnapshotKeepsAddedFiles(t *testing.T) {
+	for _, extra := range []string{"README.md", ".git/config", "Sales/notes.txt"} {
+		dir := t.TempDir()
+		if err := WriteSnapshot(dir, testSnapshot(customers)); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, filepath.FromSlash(extra))
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := WriteSnapshot(dir, testSnapshot(customers))
+		if err == nil || !strings.Contains(err.Error(), "would be deleted") {
+			t.Errorf("%s: err = %v, want a refusal", extra, err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s was deleted", extra)
+		}
+	}
+}
+
 func TestGoldenFilesParse(t *testing.T) {
 	files, _ := filepath.Glob("testdata/*.yaml")
 	for _, f := range files {

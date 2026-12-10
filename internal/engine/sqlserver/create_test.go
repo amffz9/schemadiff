@@ -39,12 +39,21 @@ func TestSQLType(t *testing.T) {
 func TestCreateScriptWarnings(t *testing.T) {
 	tbl := model.Table{Schema: "dbo", Name: "T",
 		Columns: []model.Column{{Name: "a", Type: "int"}, {Name: "b", Type: "mysql:tinytext"}},
-		Indexes: []model.Index{{Columns: []model.IndexColumn{{Name: "a"}}}},
+		Indexes: []model.Index{{Columns: []model.IndexColumn{{Name: "a"}}}, {Columns: []model.IndexColumn{{Name: "a"}}, Filter: "a > 0"}},
 	}
 	script, warnings := CreateScript([]model.Table{tbl})
 	all := strings.Join(warnings, "\n")
 	if !strings.Contains(all, "column b: mysql:tinytext has no SQL Server type") ||
-		!strings.Contains(all, "created as IX_T_a") || !strings.Contains(script, "CREATE NONCLUSTERED INDEX [IX_T_a]") {
+		!strings.Contains(all, "created as IX_T_a") || !strings.Contains(script, "CREATE NONCLUSTERED INDEX [IX_T_a]") ||
+		!strings.Contains(script, "[IX_T_a_2]") {
 		t.Errorf("warnings:\n%s\nscript:\n%s", all, script)
+	}
+}
+
+func TestDefaultNow(t *testing.T) {
+	for typ, want := range map[string]string{"datetime2(7)": "sysdatetime()", "datetimeoffset(7)": "sysdatetimeoffset()", "datetime": "getdate()"} {
+		if got := defaultSQL("now", typ); got != want {
+			t.Errorf("now on %s = %s, want %s", typ, got, want)
+		}
 	}
 }

@@ -52,6 +52,7 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 
 	// Folders first: a live side reads the databases a folder has, unless told otherwise.
+	chosen := append([]string(nil), dbs...)
 	sides := make([]*source, 2)
 	for i, arg := range pos {
 		if isFolder(arg) {
@@ -75,6 +76,7 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	a, b := sides[0], sides[1]
+	narrow(chosen, a, b)
 
 	opts := diff.Options{DeclaredA: a.written, DeclaredB: b.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
 	cfg, err := config.Load(config.FileName)
@@ -250,4 +252,32 @@ func writtenLabel(a, b *source) string {
 		return a.label
 	}
 	return b.label
+}
+
+// narrow keeps only the databases chosen with --db, or else, when one side is a written schema,
+// only the databases it declares.
+func narrow(chosen []string, sides ...*source) {
+	keep := map[string]bool{}
+	for _, name := range chosen {
+		keep[name] = true
+	}
+	if len(chosen) == 0 {
+		for _, s := range sides {
+			if s.written {
+				for name := range s.dbs {
+					keep[name] = true
+				}
+			}
+		}
+		if len(keep) == 0 {
+			return
+		}
+	}
+	for _, s := range sides {
+		for name := range s.dbs {
+			if !keep[name] {
+				delete(s.dbs, name)
+			}
+		}
+	}
 }
