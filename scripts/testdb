@@ -5,6 +5,8 @@
 #   scripts/testdb down       stop it and remove it with its databases
 #   scripts/testdb run CMD    run CMD with SCHEMADIFF_TEST_SQLSERVER and _MYSQL set,
 #                             for example: scripts/testdb run go test ./...
+#   scripts/testdb test       run every test against both servers; each run's full
+#                             output is kept in tmp/test-logs, the last 20 runs
 #
 # The password and connection string live in ~/.config/schemadiff/testdb,
 # outside the repository, and are never printed.
@@ -51,8 +53,22 @@ run)
 	load
 	exec "$@"
 	;;
+test)
+	load
+	logs=tmp/test-logs
+	mkdir -p "$logs"
+	log="$logs/$(date +%Y%m%d-%H%M%S).log"
+	status=0
+	go test -count=1 ./... >"$log" 2>&1 || status=$?
+	grep -v 'no test files' "$log" || true
+	if [ "$status" -ne 0 ]; then
+		echo "Full output: $log" >&2
+	fi
+	ls -1t "$logs"/*.log | tail -n +21 | while read -r old; do rm -f "$old"; done
+	exit "$status"
+	;;
 *)
-	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 	;;
 esac

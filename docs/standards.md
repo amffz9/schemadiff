@@ -81,9 +81,13 @@ internal/...          one package per part of the design: config, YAML format, d
 - Unit tests need no database. Tests that need one read their connection string from an environment
   variable (`SCHEMADIFF_TEST_SQLSERVER`, `SCHEMADIFF_TEST_MYSQL`) and skip when it is not set, so
   the pre-commit hook runs only the unit tests.
-- `scripts/testdb up` starts the test SQL Server in Docker (`compose.yaml`), and
-  `scripts/testdb run go test ./...` runs every test against it. Its password lives outside the
-  repository, in `~/.config/schemadiff/testdb`.
+- `scripts/testdb up` starts the test SQL Server and MySQL in Docker (`compose.yaml`), and
+  `scripts/testdb test` runs every test against them, keeping each run's full output in
+  `tmp/test-logs` so a failure that does not repeat can still be read. Their password lives outside
+  the repository, in `~/.config/schemadiff/testdb`.
+- Database tests in different packages run at the same time against the same servers. Each test
+  uses its own database names, and statements that can lose a deadlock (creating and dropping
+  databases on SQL Server) retry.
 - Snapshot and report output is checked against golden files in `testdata/`. Run
   `go test ./... -update` to rewrite them, and review the diff before committing.
 - Each engine has a type test against a real instance, written before the diff code that relies on
