@@ -1,0 +1,257 @@
+package sqlserver
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/amffz9/schemadiff/internal/model"
+)
+
+// CreateScript returns the SQL that creates the tables: a CREATE TABLE for each, with its keys
+// and checks, then its indexes, then every foreign key once all the tables exist. Warnings name
+// each choice it had to make, such as the size of a type written without one.
+func CreateScript(tables []model.Table) (string, []string) {
+	var b strings.Builder
+	var warnings []string
+	warn := func(t model.Table, format string, args ...any) {
+		warnings = append(warnings, qualified(t)+": "+fmt.Sprintf(format, args...))
+	}
+
+	schemas := map[string]bool{}
+	for _, t := range tables {
+		if t.Schema != "" && t.Schema != "dbo" && !schemas[t.Schema] {
+			schemas[t.Schema] = true
+			fmt.Fprintf(&b, "IF SCHEMA_ID(N'%s') IS NULL EXEC(N'CREATE SCHEMA %s');\n\n",
+				strings.ReplaceAll(t.Schema, "'", "''"), strings.ReplaceAll(quoteName(t.Schema), "'", "''"))
+		}
+	}
+
+	for _, t := range tables {
+		for _, u := range t.Unsupported {
+			fmt.Fprintf(&b, "-- %s: not created: %s\n", qualified(t), u)
+		}
+		var lines []string
+		for _, c := range t.Columns {
+			line, err := columnSQL(c)
+			if err != nil {
+				warn(t, "column %s: %v", c.Name, err)
+				line = fmt.Sprintf("%s /* %v */", quoteName(c.Name), err)
+			}
+			lines = append(lines, line)
+		}
+		if pk := t.PrimaryKey; pk != nil {
+			lines = append(lines, constraint(pk.Name)+"PRIMARY KEY "+clustered(pk.Clustered)+" "+columnList(pk.Columns))
+		}
+		for _, u := range t.Uniques {
+			lines = append(lines, constraint(u.Name)+"UNIQUE "+clustered(u.Clustered)+" "+columnList(u.Columns))
+		}
+		for _, ck := range t.Checks {
+			lines = append(lines, constraint(ck.Name)+"CHECK ("+ck.Expression+")")
+		}
+		fmt.Fprintf(&b, "CREATE TABLE %s (\n    %s\n);\n", qualified(t), strings.Join(lines, ",\n    "))
+
+		for _, ck := range t.Checks {
+			if ck.Disabled {
+				if ck.Name.Name == "" || ck.Name.Generated {
+					warn(t, "a disabled check without a name is created enabled")
+					continue
+				}
+				fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(ck.Name.Name))
+			}
+		}
+		for _, ix := range t.Indexes {
+			name := ix.Name
+			if name == "" {
+				var cols []string
+				for _, c := range ix.Columns {
+					cols = append(cols, c.Name)
+				}
+				name = "IX_" + t.Name + "_" + strings.Join(cols, "_")
+				warn(t, "an index without a name is created as %s", name)
+			}
+			var cols []string
+			for _, c := range ix.Columns {
+				if c.Descending {
+					cols = append(cols, quoteName(c.Name)+" DESC")
+				} else {
+					cols = append(cols, quoteName(c.Name))
+				}
+			}
+			stmt := "CREATE "
+			if ix.Unique {
+				stmt += "UNIQUE "
+			}
+			stmt += clustered(ix.Clustered) + " INDEX " + quoteName(name) + " ON " + qualified(t) +
+				" (" + strings.Join(cols, ", ") + ")"
+			if len(ix.Include) > 0 {
+				stmt += " INCLUDE " + columnList(ix.Include)
+			}
+			if ix.Filter != "" {
+				stmt += " WHERE " + ix.Filter
+			}
+			b.WriteString(stmt + ";\n")
+		}
+		b.WriteString("\n")
+	}
+
+	for _, t := range tables {
+		for _, fk := range t.ForeignKeys {
+			ref := model.Table{Schema: fk.RefSchema, Name: fk.RefTable}
+			stmt := "ALTER TABLE " + qualified(t)
+			if fk.Disabled {
+				stmt += " WITH NOCHECK"
+			}
+			stmt += " ADD " + constraint(fk.Name) + "FOREIGN KEY " + columnList(fk.Columns) +
+				" REFERENCES " + qualified(ref) + " " + columnList(fk.RefColumns)
+			if fk.OnDelete != "" && fk.OnDelete != "no action" {
+				stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
+			}
+			if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
+				stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
+			}
+			b.WriteString(stmt + ";\n")
+			if fk.Disabled {
+				if fk.Name.Name == "" || fk.Name.Generated {
+					warn(t, "a disabled foreign key without a name is created enabled")
+					continue
+				}
+				fmt.Fprintf(&b, "ALTER TABLE %s NOCHECK CONSTRAINT %s;\n", qualified(t), quoteName(fk.Name.Name))
+			}
+		}
+	}
+	return b.String(), warnings
+}
+
+func qualified(t model.Table) string {
+	if t.Schema == "" {
+		return quoteName(t.Name)
+	}
+	return quoteName(t.Schema) + "." + quoteName(t.Name)
+}
+
+func columnList(cols []string) string {
+	var q []string
+	for _, c := range cols {
+		q = append(q, quoteName(c))
+	}
+	return "(" + strings.Join(q, ", ") + ")"
+}
+
+func clustered(on bool) string {
+	if on {
+		return "CLUSTERED"
+	}
+	return "NONCLUSTERED"
+}
+
+// constraint names a constraint, unless its name was generated: SQL Server then makes a new one.
+func constraint(n model.Name) string {
+	if n.Name == "" || n.Generated {
+		return ""
+	}
+	return "CONSTRAINT " + quoteName(n.Name) + " "
+}
+
+func columnSQL(c model.Column) (string, error) {
+	if c.Computed != "" {
+		s := quoteName(c.Name) + " AS (" + c.Computed + ")"
+		if c.Persisted {
+			s += " PERSISTED"
+			if !c.Nullable {
+				s += " NOT NULL"
+			}
+		}
+		return s, nil
+	}
+	typ, err := sqlType(c.Type)
+	if err != nil {
+		return "", err
+	}
+	s := quoteName(c.Name) + " " + typ
+	if c.Collation != "" {
+		s += " COLLATE " + c.Collation
+	}
+	if id := c.Identity; id != nil {
+		s += fmt.Sprintf(" IDENTITY(%s,%s)", id.Seed, id.Increment)
+	}
+	if c.Nullable {
+		s += " NULL"
+	} else {
+		s += " NOT NULL"
+	}
+	if c.Default != "" {
+		s += " DEFAULT (" + defaultSQL(c.Default, typ) + ")"
+	}
+	return s, nil
+}
+
+// defaultSQL turns the format's portable words into SQL Server's: now becomes the current time
+// in the column's own type, and true and false become 1 and 0.
+func defaultSQL(expr, typ string) string {
+	switch strings.ToLower(strings.TrimSpace(expr)) {
+	case "now":
+		if strings.HasPrefix(typ, "datetime2") || strings.HasPrefix(typ, "datetimeoffset") {
+			return "sysdatetime()"
+		}
+		return "getdate()"
+	case "true":
+		return "1"
+	case "false":
+		return "0"
+	}
+	return expr
+}
+
+var typeRE = regexp.MustCompile(`^([a-z_0-9]+:)?([a-z_0-9]+)(\(([^()]*)\))?$`)
+
+// sqlType is the SQL Server type for a YAML type: the reverse of yamlType. A string or binary
+// without a size becomes max, as the design says; other types without a size take SQL Server's
+// default size.
+func sqlType(yamlType string) (string, error) {
+	base, word, _ := strings.Cut(yamlType, " ")
+	m := typeRE.FindStringSubmatch(base)
+	if m == nil {
+		return "", fmt.Errorf("unknown type %q", yamlType)
+	}
+	engine, name, sized, size := m[1], m[2], m[3] != "", m[4]
+	if engine == "sqlserver:" {
+		if name == "rowversion" {
+			return "rowversion", nil
+		}
+		return base[len(engine):], nil
+	}
+	if engine != "" {
+		return "", fmt.Errorf("%s has no SQL Server type", yamlType)
+	}
+	orDefault := func(sqlName, def string) string {
+		if sized {
+			return sqlName + "(" + size + ")"
+		}
+		return sqlName + def
+	}
+	switch name {
+	case "int", "bigint", "smallint", "date":
+		return name, nil
+	case "bool":
+		return "bit", nil
+	case "uuid":
+		return "uniqueidentifier", nil
+	case "float":
+		return "float", nil
+	case "decimal":
+		return orDefault("decimal", "(18,0)"), nil
+	case "time":
+		return orDefault("time", "(7)"), nil
+	case "datetime":
+		return orDefault("datetime2", "(7)"), nil
+	case "string":
+		if word == "8bit" {
+			return orDefault("varchar", "(max)"), nil
+		}
+		return orDefault("nvarchar", "(max)"), nil
+	case "binary":
+		return orDefault("varbinary", "(max)"), nil
+	}
+	return "", fmt.Errorf("unknown type %q", yamlType)
+}

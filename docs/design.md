@@ -428,6 +428,7 @@ setup scripts stop hand-kept copies drifting.
    Done: `diff`, `check`, scope, ignore patterns and the permission check.
 3. **v0.3, CREATE output.** `sql` for new tables on SQL Server, so a project can generate its setup
    scripts from the YAML.
+   Done: `schemadiff sql`. Tests run its script in a new database and find no differences.
 4. **v0.4, MySQL.** The second engine and its type test, plus `CREATE` output for MySQL, which also
    gives conversion between engines.
 5. **v0.5, ALTER output.** `sql` for changed tables. Renames are marked with `was: old_name` on the

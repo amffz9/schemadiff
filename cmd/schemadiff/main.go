@@ -29,6 +29,8 @@ const usage = `Usage:
   schemadiff diff SOURCE SOURCE     list what differs; a source is a connection or a folder
                                     [--db NAME]... [--schema NAME]... [--table PATTERN]...
                                     [--ignore-names] [--strict-order] [--extras] [--format text|json]
+  schemadiff sql SOURCE [TARGET]    print CREATE statements for the tables TARGET lacks, or for all
+                                    [--db NAME]...
   schemadiff check FOLDER           list problems in a schema or snapshot folder's files
   schemadiff conntest CONNECTION    connect and list the databases the login can see
   schemadiff version                print the version
@@ -53,6 +55,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return diffCmd(args[1:], stdout, stderr)
 	case "check":
 		return check(args[1:], stdout, stderr)
+	case "sql":
+		return sqlCmd(args[1:], stdout, stderr)
 	case "conntest":
 		return connTest(args[1:], stdout, stderr)
 	case "version", "--version":

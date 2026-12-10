@@ -102,7 +102,8 @@ func TestSnapshotCommand(t *testing.T) {
 	// A project folder whose config takes the connection string from the test variable, and
 	// an empty config folder, so the user's own logins are not read.
 	project := t.TempDir()
-	cfg := "connections:\n  test:\n    engine: sqlserver\n    dsn_env: SCHEMADIFF_TEST_SQLSERVER\n"
+	cfg := "connections:\n  test:\n    engine: sqlserver\n    dsn_env: SCHEMADIFF_TEST_SQLSERVER\n" +
+		"  copy:\n    engine: sqlserver\n    dsn_env: SCHEMADIFF_TEST_SQLSERVER\n    database_names: {SnapTest: SnapCopy}\n"
 	if err := os.WriteFile(filepath.Join(project, "schemadiff.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,29 @@ func TestSnapshotCommand(t *testing.T) {
 	stderr.Reset()
 	if code := run([]string{"diff", "snap", "test"}, &stdout, &stderr); code != exitOK {
 		t.Errorf("diff of the snapshot with its database: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
+	// The CREATE script for the snapshot, run in a new database, gives the same structure.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"sql", "snap"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("sql: exit %d\n%s", code, stderr.String())
+	}
+	script := stdout.String()
+	for _, s := range []string{"DROP DATABASE IF EXISTS SnapCopy", "CREATE DATABASE SnapCopy"} {
+		if err := execRetry(ctx, db, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS SnapCopy") })
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", script); err != nil {
+		t.Fatalf("running the CREATE script: %v\n%s", err, script)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "snap", "copy"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff of the snapshot with the database its script made: exit %d\n%s%s\nscript:\n%s",
+			code, stdout.String(), stderr.String(), script)
 	}
 
 	// A hand-written schema that declares one table, with bare types and the design's

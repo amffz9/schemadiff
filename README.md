@@ -10,7 +10,7 @@ schemadiff reads any two sources into one model and reports what differs:
 
 It only ever reads the system catalog, needs a structure-only login, and never changes a database.
 
-**Status:** early development. `snapshot`, `diff` and `check` work on SQL Server. See
+**Status:** early development. `snapshot`, `diff`, `check` and `sql` (CREATE only) work on SQL Server. See
 [docs/design.md](docs/design.md).
 
 ## Using it
@@ -35,6 +35,7 @@ schemadiff conntest dev                      # check the login and what it can s
 schemadiff snapshot dev --out snapshots/dev  # write the structure of its databases as YAML
 schemadiff diff snapshots/dev dev            # what changed since the snapshot
 schemadiff check schema/                     # problems in a written schema
+schemadiff sql schema/ dev                   # CREATE statements for the tables dev lacks
 ```
 
 The login needs `VIEW DEFINITION` in each database it reads, and nothing more.
