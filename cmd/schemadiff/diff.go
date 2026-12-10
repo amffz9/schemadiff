@@ -1,0 +1,229 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/amffz9/schemadiff/internal/diff"
+	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
+	"github.com/amffz9/schemadiff/internal/model"
+	"github.com/amffz9/schemadiff/internal/schemafile"
+)
+
+// source is one side of a comparison: a folder or a live connection, read into the model.
+type source struct {
+	label string
+	dbs   map[string]model.Database
+	// written is true for a folder someone wrote, as opposed to a snapshot or a live database.
+	written bool
+}
+
+// diffCmd compares two sources and lists what differs.
+func diffCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var dbs stringList
+	fs.Var(&dbs, "db", "a database to compare; repeat for more")
+	format := fs.String("format", "text", "text or json")
+	ignoreNames := fs.Bool("ignore-names", false, "compare keys, indexes and constraints by definition alone")
+	strictOrder := fs.Bool("strict-order", false, "count a different column order as a difference")
+	extras := fs.Bool("extras", false, "list the tables a written schema does not declare")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return exitError
+	}
+	if len(pos) != 2 || (*format != "text" && *format != "json") {
+		fmt.Fprint(stderr, "Usage: schemadiff diff SOURCE SOURCE [--db NAME]... [--ignore-names] [--strict-order] [--extras] [--format text|json]\n")
+		return exitError
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	// Folders first: a live side reads the databases a folder has, unless told otherwise.
+	sides := make([]*source, 2)
+	for i, arg := range pos {
+		if isFolder(arg) {
+			if sides[i], err = loadFolder(arg); err != nil {
+				fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+				return exitError
+			}
+			if len(dbs) == 0 {
+				for name := range sides[i].dbs {
+					dbs = append(dbs, name)
+				}
+			}
+		}
+	}
+	for i, arg := range pos {
+		if sides[i] == nil {
+			if sides[i], err = loadLive(ctx, arg, dbs); err != nil {
+				fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+				return exitError
+			}
+		}
+	}
+	a, b := sides[0], sides[1]
+
+	opts := diff.Options{DeclaredOnly: a.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
+	type row struct {
+		Database string `json:"database"`
+		diff.Difference
+	}
+	var rows []row
+	var skipped []string
+	for _, name := range sortedNames(a.dbs, b.dbs) {
+		da, inA := a.dbs[name]
+		db, inB := b.dbs[name]
+		switch {
+		case inA && inB:
+			r := diff.Compare(da, db, opts)
+			for _, d := range r.Differences {
+				rows = append(rows, row{name, d})
+			}
+			for _, s := range r.Skipped {
+				skipped = append(skipped, name+": "+s)
+			}
+		case inA:
+			rows = append(rows, row{name, diff.Difference{What: "database", A: "present"}})
+		default:
+			rows = append(rows, row{name, diff.Difference{What: "database", B: "present"}})
+		}
+	}
+
+	found := false
+	for _, r := range rows {
+		if !r.Note {
+			found = true
+		}
+	}
+
+	if *format == "json" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		out := struct {
+			A           string   `json:"a"`
+			B           string   `json:"b"`
+			Differences []row    `json:"differences"`
+			Skipped     []string `json:"skipped,omitempty"`
+		}{a.label, b.label, rows, skipped}
+		if out.Differences == nil {
+			out.Differences = []row{}
+		}
+		if err := enc.Encode(out); err != nil {
+			fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+			return exitError
+		}
+	} else {
+		for _, r := range rows {
+			where := r.Database
+			if r.Table != "" {
+				where += "." + r.Table
+			}
+			prefix := ""
+			if r.Note {
+				prefix = "note: "
+			}
+			switch {
+			case r.A == "":
+				fmt.Fprintf(stdout, "%s%s: %s only in %s: %s\n", prefix, where, r.What, b.label, r.B)
+			case r.B == "":
+				fmt.Fprintf(stdout, "%s%s: %s only in %s: %s\n", prefix, where, r.What, a.label, r.A)
+			default:
+				fmt.Fprintf(stdout, "%s%s: %s: %s in %s, %s in %s\n", prefix, where, r.What, r.A, a.label, r.B, b.label)
+			}
+		}
+		if len(skipped) > 0 {
+			if *extras {
+				for _, s := range skipped {
+					fmt.Fprintf(stdout, "not in %s: %s\n", a.label, s)
+				}
+			} else {
+				fmt.Fprintf(stderr, "%d tables are not in %s; --extras lists them.\n", len(skipped), a.label)
+			}
+		}
+		if !found {
+			fmt.Fprintln(stderr, "No differences.")
+		}
+	}
+	if found {
+		return exitFound
+	}
+	return exitOK
+}
+
+func isFolder(arg string) bool {
+	_, err := os.Stat(filepath.Join(arg, schemafile.ManifestName))
+	return err == nil
+}
+
+func loadFolder(dir string) (*source, error) {
+	f, problems, err := schemafile.ReadFolder(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range problems {
+		if !p.Warning {
+			return nil, fmt.Errorf("%s has errors; run schemadiff check %s", dir, dir)
+		}
+	}
+	s := &source{label: dir, dbs: map[string]model.Database{}, written: f.Manifest.Snapshot == nil}
+	for _, db := range f.Databases {
+		s.dbs[db.Name] = db
+	}
+	return s, nil
+}
+
+// loadLive reads a connection's databases, by their usual names.
+func loadLive(ctx context.Context, name string, dbs []string) (*source, error) {
+	cfg, target, err := loadTarget(name)
+	if err != nil {
+		return nil, err
+	}
+	c, err := sqlserver.Open(ctx, dsn(target))
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	access, err := c.Databases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := cfg.Connections[name].DatabaseNames
+	wanted, err := chooseDatabases(dbs, cfg.Scope.Databases, access, names)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	s := &source{label: name, dbs: map[string]model.Database{}}
+	for _, usual := range wanted {
+		db, err := c.ReadDatabase(ctx, serverName(usual, names))
+		if err != nil {
+			return nil, err
+		}
+		db.Name = usual
+		s.dbs[usual] = db
+	}
+	return s, nil
+}
+
+func sortedNames(maps ...map[string]model.Database) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, m := range maps {
+		for k := range m {
+			if !seen[k] {
+				seen[k] = true
+				names = append(names, k)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
+}

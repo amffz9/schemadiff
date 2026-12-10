@@ -424,6 +424,7 @@ setup scripts stop hand-kept copies drifting.
    Done: `schemadiff snapshot`, tested end to end against the test server.
 2. **v0.2, diff and written schema.** `diff` between any two sources, `check`, scope, ignore patterns
    and the permission check.
+   Done: `diff`, `check`, scope and the permission check. Ignore patterns are next.
 3. **v0.3, CREATE output.** `sql` for new tables on SQL Server, so a project can generate its setup
    scripts from the YAML.
 4. **v0.4, MySQL.** The second engine and its type test, plus `CREATE` output for MySQL, which also

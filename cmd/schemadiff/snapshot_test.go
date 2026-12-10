@@ -124,6 +124,45 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("check of the snapshot: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	// A snapshot matches the database it was taken from.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "snap", "test"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff of the snapshot with its database: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
+	// A hand-written schema that declares one table, with bare types and the design's
+	// spellings, matches too; the other table is skipped.
+	written := filepath.Join(project, "schema")
+	for name, content := range map[string]string{
+		"_schema.yaml": "format: 1\nengines: [sqlserver]\n",
+		"SnapTest/dbo/Customers.yaml": "table: Customers\ncolumns:\n  id: int pk identity\n" +
+			"  code: string not null unique\n  name: string(100) not null default 'new'\n" +
+			"  created: datetime not null default now\n",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(written, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(written, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "schema", "test"}, &stdout, &stderr); code != exitOK ||
+		!strings.Contains(stderr.String(), "1 tables are not in schema") {
+		t.Errorf("diff of the written schema: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
+	// A change to the database shows up.
+	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ADD note nvarchar(50) NULL'"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code := run([]string{"diff", "snap", "test"}, &stdout, &stderr)
+	if want := "SnapTest.sales.Orders: column note only in test: string(50)"; code != exitFound || !strings.Contains(stdout.String(), want) {
+		t.Errorf("diff after adding a column: exit %d, want %q in:\n%s%s", code, want, stdout.String(), stderr.String())
+	}
+
 	if *update {
 		os.RemoveAll(golden)
 	}

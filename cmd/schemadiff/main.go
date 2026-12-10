@@ -26,10 +26,14 @@ const (
 const usage = `Usage:
   schemadiff snapshot CONNECTION --out DIR [--db NAME]...
                                     write the structure of a connection's databases as YAML
+  schemadiff diff SOURCE SOURCE     list what differs; a source is a connection or a folder
+                                    [--db NAME]... [--ignore-names] [--strict-order] [--extras]
+                                    [--format text|json]
   schemadiff check FOLDER           list problems in a schema or snapshot folder's files
   schemadiff conntest CONNECTION    connect and list the databases the login can see
   schemadiff version                print the version
 
+Exit codes: 0 nothing differs, 1 differences or problems found, 2 an error.
 A connection is a name from schemadiff.yaml in the current folder or from your logins file.
 `
 
@@ -45,6 +49,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "snapshot":
 		return snapshot(args[1:], stdout, stderr)
+	case "diff":
+		return diffCmd(args[1:], stdout, stderr)
 	case "check":
 		return check(args[1:], stdout, stderr)
 	case "conntest":
