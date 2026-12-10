@@ -54,6 +54,10 @@ can act on it. Useful options:
   out every time.
 - `--extras` to list the tables a written schema does not declare.
 
+`check FOLDER` reads a schema folder the way `diff` and `sql` will and lists every problem. When the
+manifest names more than one engine, it warns about types and expressions that would not carry over;
+`--strict` makes those warnings fail the check, and `--format json` reports them for another tool.
+
 `sql SOURCE TARGET` prints SQL that brings TARGET in line with SOURCE; nothing runs it. It creates
 missing tables, adds missing columns, indexes, foreign keys, unique constraints and checks, sets defaults, renames a column a written schema marks with
 `was: old_name`, and widens a column (a longer string, a bigger number, allowing nulls) when nothing
