@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/amffz9/schemadiff/internal/model"
 )
 
 // testConn connects to the test server, or skips the test when none is set up.
@@ -77,4 +79,32 @@ func TestServerAndDatabases(t *testing.T) {
 	if master == nil || !master.Access || !master.ViewDefinition {
 		t.Errorf("Databases() = %+v, want master with access and VIEW DEFINITION", dbs)
 	}
+}
+
+// testDatabase creates a fresh database on the test server, runs each statement in it, and
+// returns what ReadDatabase reads from it. The database is dropped when the test ends.
+func testDatabase(t *testing.T, c *Conn, name string, statements ...string) model.Database {
+	t.Helper()
+	ctx := context.Background()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%v\n%s", err, query)
+		}
+	}
+	drop := "DROP DATABASE IF EXISTS " + quoteName(name)
+	exec(drop)
+	exec("CREATE DATABASE " + quoteName(name))
+	t.Cleanup(func() { c.db.ExecContext(context.Background(), drop) })
+	for _, s := range statements {
+		// Each statement runs in its own batch inside the database, as CREATE TYPE must
+		// come before the table that uses it.
+		exec("EXEC "+quoteName(name)+".sys.sp_executesql @p1", s)
+	}
+
+	db, err := c.ReadDatabase(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
 }

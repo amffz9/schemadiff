@@ -1,7 +1,6 @@
 package sqlserver
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -89,48 +88,33 @@ var typeCases = []struct {
 // checks each column's YAML spelling.
 func TestTypes(t *testing.T) {
 	c := testConn(t)
-	ctx := context.Background()
-	exec := func(query string) {
-		t.Helper()
-		if _, err := c.db.ExecContext(ctx, query); err != nil {
-			t.Fatalf("%v\n%s", err, query)
-		}
-	}
-
-	exec(`DROP DATABASE IF EXISTS TypeTest`)
-	exec(`CREATE DATABASE TypeTest`)
-	t.Cleanup(func() { c.db.ExecContext(context.Background(), `DROP DATABASE IF EXISTS TypeTest`) })
-	exec(`EXEC TypeTest.sys.sp_executesql N'CREATE TYPE dbo.Email FROM nvarchar(255)'`)
-
 	var cols []string
 	for i, tc := range typeCases {
 		cols = append(cols, fmt.Sprintf("c%d %s", i, tc.declared))
 	}
-	table := "CREATE TABLE dbo.AllTypes (" + strings.Join(cols, ", ") + ")"
-	exec(`EXEC TypeTest.sys.sp_executesql N'` + strings.ReplaceAll(table, "'", "''") + `'`)
+	db := testDatabase(t, c, "TypeTest",
+		"CREATE TYPE dbo.Email FROM nvarchar(255)",
+		"CREATE TABLE dbo.AllTypes ("+strings.Join(cols, ", ")+")",
+	)
 
-	got, err := c.readColumns(ctx, "TypeTest")
-	if err != nil {
-		t.Fatal(err)
+	if len(db.Tables) != 1 {
+		t.Fatalf("read %d tables, want 1", len(db.Tables))
 	}
-	if len(got) != len(typeCases) {
-		t.Fatalf("read %d columns, want %d", len(got), len(typeCases))
+	got := db.Tables[0]
+	if len(got.Columns) != len(typeCases) {
+		t.Fatalf("read %d columns, want %d; unsupported: %v", len(got.Columns), len(typeCases), got.Unsupported)
 	}
 	for i, tc := range typeCases {
-		col := got[i]
+		col := got.Columns[i]
 		if col.Name != fmt.Sprintf("c%d", i) {
 			t.Fatalf("column %d is %s, want c%d: columns are out of order", i, col.Name, i)
 		}
-		y, err := yamlType(col.Type)
-		if err != nil {
-			t.Errorf("%s: %v", tc.declared, err)
-			continue
-		}
-		if y != tc.want {
-			t.Errorf("%s: got %q, want %q (catalog: %+v)", tc.declared, y, tc.want, col.Type)
+		if col.Type != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.declared, col.Type, tc.want)
 		}
 	}
-	if alias := got[len(got)-1].Alias; alias != "dbo.Email" {
-		t.Errorf("alias column: got alias %q, want dbo.Email", alias)
+	wantAlias := fmt.Sprintf("column c%d uses alias type dbo.Email", len(typeCases)-1)
+	if len(got.Unsupported) != 1 || got.Unsupported[0] != wantAlias {
+		t.Errorf("unsupported = %q, want [%q]", got.Unsupported, wantAlias)
 	}
 }
