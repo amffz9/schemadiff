@@ -1,4 +1,4 @@
-# SQL Server for the database tests. Start and stop it with scripts/testdb.
+# SQL Server and MySQL for the database tests. Start and stop it with scripts/testdb.
 # Nothing is kept: removing the container removes its databases.
 name: schemadiff
 
@@ -15,6 +15,19 @@ services:
       - "127.0.0.1:1435:1433"
     healthcheck:
       test: /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -Q "SELECT 1" -b -o /dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${SCHEMADIFF_TEST_SA_PASSWORD:?start it with scripts/testdb up}
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent
       interval: 5s
       timeout: 5s
       retries: 30

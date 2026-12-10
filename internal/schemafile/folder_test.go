@@ -97,7 +97,8 @@ func TestReadFolderProblems(t *testing.T) {
 
 func TestCheckType(t *testing.T) {
 	good := []string{"int", "string", "string(50)", "string(max)", "decimal", "decimal(18)", "decimal(19,4)",
-		"time(7)", "datetime", "binary(16)", "uuid", "sqlserver:money", "sqlserver:vector(3)", "mysql:tinytext"}
+		"time(7)", "datetime", "binary(16)", "uuid", "sqlserver:money", "sqlserver:vector(3)", "mysql:tinytext",
+		"mysql:int unsigned", "mysql:decimal(10,2) unsigned zerofill", "mysql:enum('new','paid')"}
 	bad := []string{"strng(20)", "string(-1)", "decimal(a,b)", "time(10)", "oracle:number", "sqlserver:", "SQLSERVER:money"}
 	for _, ty := range good {
 		if err := checkType(ty, nil); err != nil {

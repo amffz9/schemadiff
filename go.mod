@@ -3,11 +3,13 @@ module github.com/amffz9/schemadiff
 go 1.27.5
 
 require (
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/microsoft/go-mssqldb v1.12.0
 	go.yaml.in/yaml/v4 v4.0.0
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
 	github.com/golang-sql/sqlexp v0.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

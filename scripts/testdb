@@ -1,9 +1,9 @@
 #!/bin/sh
-# The SQL Server container that the database tests use.
+# The SQL Server and MySQL containers that the database tests use.
 #
 #   scripts/testdb up         start it (makes a password the first time)
 #   scripts/testdb down       stop it and remove it with its databases
-#   scripts/testdb run CMD    run CMD with SCHEMADIFF_TEST_SQLSERVER set,
+#   scripts/testdb run CMD    run CMD with SCHEMADIFF_TEST_SQLSERVER and _MYSQL set,
 #                             for example: scripts/testdb run go test ./...
 #
 # The password and connection string live in ~/.config/schemadiff/testdb,
@@ -15,6 +15,7 @@ cd "$(dirname "$0")/.."
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/schemadiff"
 secrets="$conf/testdb"
 port=1435
+mysql_port=3307
 
 load() {
 	if [ ! -f "$secrets" ]; then
@@ -27,6 +28,13 @@ load() {
 	set -a
 	. "$secrets"
 	set +a
+	if [ -z "$SCHEMADIFF_TEST_MYSQL" ]; then
+		# Older files predate the MySQL server; add its connection string.
+		umask 077
+		printf "SCHEMADIFF_TEST_MYSQL='%s'\n" "root:$SCHEMADIFF_TEST_SA_PASSWORD@tcp(localhost:$mysql_port)/" >>"$secrets"
+		SCHEMADIFF_TEST_MYSQL="root:$SCHEMADIFF_TEST_SA_PASSWORD@tcp(localhost:$mysql_port)/"
+		export SCHEMADIFF_TEST_MYSQL
+	fi
 }
 
 case "$1" in

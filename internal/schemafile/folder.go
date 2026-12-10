@@ -250,7 +250,7 @@ var (
 	sizedType = regexp.MustCompile(`^(string|binary)(\((\d+|max)\))?$`)
 	decimal   = regexp.MustCompile(`^decimal(\(\d+(,\d+)?\))?$`)
 	timeType  = regexp.MustCompile(`^(time|datetime)(\(\d\))?$`)
-	native    = regexp.MustCompile(`^[a-z]+:[a-z_0-9]+(\([^()]*\))?$`)
+	native    = regexp.MustCompile(`^[a-z]+:[a-z_0-9]+(\([^()]*\))?( unsigned)?( zerofill)?$`)
 )
 
 // checkType reports whether a type is one the format knows: a portable type, or an engine's own

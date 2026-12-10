@@ -209,10 +209,14 @@ func (r *tableReader) columnLine(col *model.Column, n *yaml.Node) error {
 	return nil
 }
 
-// typeWords takes the type from the front of a column's words, with the string words 8bit or any.
+// typeWords takes the type from the front of a column's words, with the string words 8bit or any,
+// or MySQL's unsigned and zerofill after a mysql: type.
 func typeWords(words []string) (string, []string) {
 	typ, rest := words[0], words[1:]
 	if len(rest) > 0 && (rest[0] == "8bit" || rest[0] == "any") {
+		typ, rest = typ+" "+rest[0], rest[1:]
+	}
+	for strings.HasPrefix(typ, "mysql:") && len(rest) > 0 && (rest[0] == "unsigned" || rest[0] == "zerofill") {
 		typ, rest = typ+" "+rest[0], rest[1:]
 	}
 	return typ, rest

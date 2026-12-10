@@ -270,6 +270,31 @@ database reports them.
 | `vector(n)` | `sqlserver:vector(n)` |
 | An alias type, such as `dbo.Email` | its base type, with the alias listed as unsupported |
 
+### How MySQL types are written
+
+The same rules hold for MySQL, and its own type test checks each row against a real server (MySQL
+8.4). MySQL's `unsigned` and `zerofill` are words of a `mysql:` type, as in `mysql:int unsigned`.
+
+| MySQL | YAML |
+| --- | --- |
+| `int`, `bigint`, `smallint` | the same |
+| `tinyint(1)`, also called `bool` | `bool` |
+| `decimal(p,s)`, `numeric(p,s)` | `decimal(p,s)` |
+| `double`, also called `real` | `float` |
+| `date` | `date` |
+| `time(n)`, `datetime(n)` | `time(n)`, `datetime(n)`; `n` is 0 when the column declares none |
+| `varchar(n)` in `utf8mb4` or `utf8mb3` | `string(n)` |
+| `varchar(n)` in another character set | `string(n) 8bit` |
+| `longtext` | `string(max)`, or `string(max) 8bit` |
+| `varbinary(n)`, `longblob` | `binary(n)`, `binary(max)` |
+| An unsigned or zerofill number | `mysql:int unsigned` and the like |
+| `tinyint`, `mediumint`, `float` | `mysql:tinyint`, `mysql:mediumint`, `mysql:float` |
+| `char(n)`, `binary(n)` | `mysql:char(n)`, `mysql:binary(n)` |
+| `text`, `tinytext`, `mediumtext`, `blob` and the other sizes | `mysql:text` and the like |
+| `timestamp(n)`, `year`, `json`, `bit(n)` | `mysql:timestamp(n)`, `mysql:year`, `mysql:json`, `mysql:bit(n)` |
+| `enum(...)`, `set(...)` | `mysql:enum('a','b')`, `mysql:set('a','b')`, values as declared |
+| `geometry`, `point` and the other spatial types | `mysql:geometry` and the like |
+
 ### Snapshot details
 
 A snapshot writes everything the reader models and stays in the compact form wherever that loses

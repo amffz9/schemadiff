@@ -119,3 +119,21 @@ indexes:
 		t.Errorf("indexes: %+v", ix)
 	}
 }
+
+func TestReadMySQLTypeWords(t *testing.T) {
+	data := "table: T\ncolumns:\n  a: mysql:int unsigned not null\n  b: \"mysql:enum('new','paid') default 'new'\"\n  c: int unsigned\n"
+	_, err := ReadTableFile([]byte(data), "dbo")
+	if err == nil || !strings.Contains(err.Error(), `unknown word "unsigned"`) {
+		t.Errorf("unsigned after a portable type: err = %v, want unknown word", err)
+	}
+	tbl, err := ReadTableFile([]byte(strings.Replace(data, "  c: int unsigned\n", "", 1)), "dbo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tbl.Columns[0]; got.Type != "mysql:int unsigned" || got.Nullable {
+		t.Errorf("a = %+v", got)
+	}
+	if got := tbl.Columns[1]; got.Type != "mysql:enum('new','paid')" || got.Default != "'new'" {
+		t.Errorf("b = %+v", got)
+	}
+}
