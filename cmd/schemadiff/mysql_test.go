@@ -75,6 +75,10 @@ func TestMySQLCommands(t *testing.T) {
 		}
 	}
 	runOK(exitOK, "check", "snap")
+	if out := runOK(exitOK, "sql", "snap", "--table", "orders"); !strings.Contains(out, "CREATE TABLE `Orders`") ||
+		strings.Contains(out, "CREATE TABLE `Customers`") {
+		t.Errorf("sql narrowed to Orders:\n%s", out)
+	}
 	if out := runOK(exitOK, "sql", "snap"); !strings.Contains(out, "CREATE TABLE `Orders`") ||
 		!strings.Contains(out, "`points` int unsigned NOT NULL DEFAULT 0") {
 		t.Errorf("sql for the MySQL snapshot:\n%s", out)

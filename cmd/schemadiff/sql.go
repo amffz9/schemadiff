@@ -22,12 +22,16 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	var dbs stringList
 	fs.Var(&dbs, "db", "a database to read; repeat for more")
 	engine := fs.String("engine", "", "the engine to write SQL for; the default is the source's")
+	var schemas, tableFilter stringList
+	fs.Var(&schemas, "schema", "only this schema; repeat for more")
+	fs.Var(&tableFilter, "table", "only tables matching this pattern, such as Order*; repeat for more")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitError
 	}
 	if len(pos) < 1 || len(pos) > 2 {
-		fmt.Fprint(stderr, "Usage: schemadiff sql SOURCE [TARGET] [--db NAME]... [--engine sqlserver|mysql]\n")
+		fmt.Fprint(stderr, "Usage: schemadiff sql SOURCE [TARGET] [--db NAME]... [--schema NAME]... [--table PATTERN]...\n"+
+			"       [--engine sqlserver|mysql]\n")
 		return exitError
 	}
 
@@ -85,14 +89,19 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	} else {
 		narrow(chosen, from)
 	}
+	filter, err := loadFilter(schemas, tableFilter)
+	if err != nil {
+		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+		return exitError
+	}
 	manualSteps := 0
 	for _, name := range sortedNames(from.dbs) {
-		tables := from.dbs[name].Tables
+		tables := filter.Apply(from.dbs[name]).Tables
 		var b strings.Builder
 		var warnings []string
 		if target != nil {
 			have := map[string]model.Table{}
-			for _, t := range target.dbs[name].Tables {
+			for _, t := range filter.Apply(target.dbs[name]).Tables {
 				have[t.Schema+"."+t.Name] = t
 			}
 			var missing []model.Table

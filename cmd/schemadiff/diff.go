@@ -81,17 +81,10 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	narrow(chosen, a, b)
 
 	opts := diff.Options{DeclaredA: a.written, DeclaredB: b.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
-	cfg, err := config.Load(config.FileName)
+	filter, err := loadFilter(schemas, tableFilter)
 	if err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
-	}
-	filter := diff.Filter{
-		Schemas: schemas, Tables: tableFilter,
-		ExcludeSchemas: cfg.Scope.ExcludeSchemas, IgnoreTables: cfg.Ignore.Tables,
-	}
-	for _, c := range cfg.Ignore.Columns {
-		filter.IgnoreColumns = append(filter.IgnoreColumns, diff.ColumnRule{Tables: c.Tables, Names: c.Names})
 	}
 	type row struct {
 		Database string `json:"database"`
@@ -287,4 +280,20 @@ func narrow(chosen []string, sides ...*source) {
 			}
 		}
 	}
+}
+
+// loadFilter builds the filter for a comparison from the project config and the run's flags.
+func loadFilter(schemas, tables []string) (diff.Filter, error) {
+	cfg, err := config.Load(config.FileName)
+	if err != nil {
+		return diff.Filter{}, err
+	}
+	f := diff.Filter{
+		Schemas: schemas, Tables: tables,
+		ExcludeSchemas: cfg.Scope.ExcludeSchemas, IgnoreTables: cfg.Ignore.Tables,
+	}
+	for _, c := range cfg.Ignore.Columns {
+		f.IgnoreColumns = append(f.IgnoreColumns, diff.ColumnRule{Tables: c.Tables, Names: c.Names})
+	}
+	return f, nil
 }
