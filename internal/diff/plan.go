@@ -20,6 +20,10 @@ type TablePlan struct {
 	// AddForeignKeys are foreign keys current lacks. Adding one changes no data; it fails if rows
 	// break it.
 	AddForeignKeys []model.ForeignKey
+	// AddUniques and AddChecks are constraints current lacks; like foreign keys, adding one fails
+	// rather than changes data when rows break it.
+	AddUniques []model.Key
+	AddChecks  []model.Check
 	// Manual lists every other difference. Nothing that drops or changes data is ever planned.
 	Manual []Difference
 }
@@ -57,6 +61,14 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	for i, it := range fkItems(desired) {
 		fks[it.desc] = desired.ForeignKeys[i]
 	}
+	uniques := map[string]model.Key{}
+	for i, it := range uniqueItems(desired.Uniques) {
+		uniques[it.desc] = desired.Uniques[i]
+	}
+	checks := map[string]model.Check{}
+	for i, it := range checkItems(desired.Checks) {
+		checks[it.desc] = desired.Checks[i]
+	}
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
 		if d.Note || widened[d.What] {
@@ -69,6 +81,14 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 			}
 			if fk, ok := fks[d.A]; ok && strings.HasPrefix(d.What, "foreign key") {
 				p.AddForeignKeys = append(p.AddForeignKeys, fk)
+				continue
+			}
+			if u, ok := uniques[d.A]; ok && strings.HasPrefix(d.What, "unique") {
+				p.AddUniques = append(p.AddUniques, u)
+				continue
+			}
+			if ck, ok := checks[d.A]; ok && strings.HasPrefix(d.What, "check") {
+				p.AddChecks = append(p.AddChecks, ck)
 				continue
 			}
 			if ix, ok := indexes[d.What]; ok {

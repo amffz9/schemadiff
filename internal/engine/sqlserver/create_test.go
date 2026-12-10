@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/amffz9/schemadiff/internal/diff"
 	"github.com/amffz9/schemadiff/internal/model"
 )
 
@@ -63,7 +64,7 @@ func TestDefaultNow(t *testing.T) {
 
 func TestAlterScriptRename(t *testing.T) {
 	tbl := model.Table{Schema: "dbo", Name: "Bob's"}
-	script, _ := AlterScript(tbl, [][2]string{{"old", "it's new"}}, nil, []model.Column{{Name: "n", Type: "string(max)", Nullable: true}}, nil, nil, []string{"column x type: int in a, bigint in b"})
+	script, _ := AlterScript(tbl, diff.TablePlan{Renames: [][2]string{{"old", "it's new"}}, AlterColumns: []model.Column{{Name: "n", Type: "string(max)", Nullable: true}}}, []string{"column x type: int in a, bigint in b"})
 	for _, want := range []string{
 		"EXEC sp_rename N'[dbo].[Bob''s].[old]', N'it''s new', N'COLUMN';",
 		"-- manual: [dbo].[Bob's]: column x type: int in a, bigint in b",

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/amffz9/schemadiff/internal/diff"
 	"github.com/amffz9/schemadiff/internal/model"
 )
 
@@ -271,9 +272,10 @@ func indexSQL(t model.Table, ix model.Index, name string) string {
 // AlterScript writes the steps that bring an existing table in line: renames, ADD for new
 // columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left
 // to a person.
-func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, addForeignKeys []model.ForeignKey, manual []string) (string, []string) {
+func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
+	renames, addColumns, alterColumns, addIndexes, addForeignKeys := p.Renames, p.AddColumns, p.AlterColumns, p.AddIndexes, p.AddForeignKeys
 	for _, r := range renames {
 		old := strings.ReplaceAll(qualified(t)+"."+quoteName(r[0]), "'", "''")
 		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'COLUMN';\n", old, strings.ReplaceAll(r[1], "'", "''"))
@@ -303,6 +305,12 @@ func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []
 	}
 	for _, fk := range addForeignKeys {
 		b.WriteString(fkSQL(t, fk) + ";\n")
+	}
+	for _, u := range p.AddUniques {
+		b.WriteString("ALTER TABLE " + qualified(t) + " ADD " + constraint(u.Name) + "UNIQUE " + clustered(u.Clustered) + " " + columnList(u.Columns) + ";\n")
+	}
+	for _, ck := range p.AddChecks {
+		b.WriteString("ALTER TABLE " + qualified(t) + " ADD " + constraint(ck.Name) + "CHECK (" + ck.Expression + ")" + ";\n")
 	}
 	for _, m := range manual {
 		fmt.Fprintf(&b, "-- manual: %s: %s\n", qualified(t), m)

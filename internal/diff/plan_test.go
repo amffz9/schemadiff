@@ -115,3 +115,14 @@ func TestPlanAddsForeignKeys(t *testing.T) {
 		t.Errorf("plan = %+v", p)
 	}
 }
+
+func TestPlanAddsConstraints(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}}}
+	desired := current
+	desired.Uniques = []model.Key{{Name: model.Name{Name: "UQ_T_b"}, Columns: []string{"b"}}}
+	desired.Checks = []model.Check{{Name: model.Name{Generated: true}, Expression: "a > 0"}}
+	p := Plan(desired, current, Options{})
+	if len(p.AddUniques) != 1 || len(p.AddChecks) != 1 || len(p.Manual) != 0 {
+		t.Errorf("plan = %+v", p)
+	}
+}
