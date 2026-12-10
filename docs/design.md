@@ -73,7 +73,8 @@ A comparison covers only what you choose, so the many unused databases on a serv
    production against staging.
 3. **Command-line filters** narrow one run: `--db Sales --schema dbo --table 'Order*'`.
 4. **Ignore patterns** drop noise when comparing, never when taking a snapshot. Column ignores are
-   tied to table patterns, so they cannot hide drift elsewhere.
+   tied to table patterns, so they cannot hide drift elsewhere. A pattern with a dot, such as
+   `audit.*`, matches `schema.table`; one without matches the table's name. Letter case is ignored.
 
 The tool's config, `schemadiff.yaml`:
 
@@ -424,7 +425,7 @@ setup scripts stop hand-kept copies drifting.
    Done: `schemadiff snapshot`, tested end to end against the test server.
 2. **v0.2, diff and written schema.** `diff` between any two sources, `check`, scope, ignore patterns
    and the permission check.
-   Done: `diff`, `check`, scope and the permission check. Ignore patterns are next.
+   Done: `diff`, `check`, scope, ignore patterns and the permission check.
 3. **v0.3, CREATE output.** `sql` for new tables on SQL Server, so a project can generate its setup
    scripts from the YAML.
 4. **v0.4, MySQL.** The second engine and its type test, plus `CREATE` output for MySQL, which also

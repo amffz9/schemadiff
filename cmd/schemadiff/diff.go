@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/amffz9/schemadiff/internal/config"
 	"github.com/amffz9/schemadiff/internal/diff"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 	"github.com/amffz9/schemadiff/internal/model"
@@ -35,12 +36,16 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	ignoreNames := fs.Bool("ignore-names", false, "compare keys, indexes and constraints by definition alone")
 	strictOrder := fs.Bool("strict-order", false, "count a different column order as a difference")
 	extras := fs.Bool("extras", false, "list the tables a written schema does not declare")
+	var schemas, tableFilter stringList
+	fs.Var(&schemas, "schema", "compare only this schema; repeat for more")
+	fs.Var(&tableFilter, "table", "compare only tables matching this pattern, such as Order*; repeat for more")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitError
 	}
 	if len(pos) != 2 || (*format != "text" && *format != "json") {
-		fmt.Fprint(stderr, "Usage: schemadiff diff SOURCE SOURCE [--db NAME]... [--ignore-names] [--strict-order] [--extras] [--format text|json]\n")
+		fmt.Fprint(stderr, "Usage: schemadiff diff SOURCE SOURCE [--db NAME]... [--schema NAME]... [--table PATTERN]...\n"+
+			"       [--ignore-names] [--strict-order] [--extras] [--format text|json]\n")
 		return exitError
 	}
 
@@ -73,6 +78,18 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	a, b := sides[0], sides[1]
 
 	opts := diff.Options{DeclaredOnly: a.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
+	cfg, err := config.Load(config.FileName)
+	if err != nil {
+		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+		return exitError
+	}
+	filter := diff.Filter{
+		Schemas: schemas, Tables: tableFilter,
+		ExcludeSchemas: cfg.Scope.ExcludeSchemas, IgnoreTables: cfg.Ignore.Tables,
+	}
+	for _, c := range cfg.Ignore.Columns {
+		filter.IgnoreColumns = append(filter.IgnoreColumns, diff.ColumnRule{Tables: c.Tables, Names: c.Names})
+	}
 	type row struct {
 		Database string `json:"database"`
 		diff.Difference
@@ -84,7 +101,7 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 		db, inB := b.dbs[name]
 		switch {
 		case inA && inB:
-			r := diff.Compare(da, db, opts)
+			r := diff.Compare(filter.Apply(da), filter.Apply(db), opts)
 			for _, d := range r.Differences {
 				rows = append(rows, row{name, d})
 			}

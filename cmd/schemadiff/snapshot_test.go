@@ -162,6 +162,11 @@ func TestSnapshotCommand(t *testing.T) {
 	if want := "SnapTest.sales.Orders: column note only in test: string(50)"; code != exitFound || !strings.Contains(stdout.String(), want) {
 		t.Errorf("diff after adding a column: exit %d, want %q in:\n%s%s", code, want, stdout.String(), stderr.String())
 	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "snap", "test", "--table", "customers"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff narrowed to Customers: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
 
 	if *update {
 		os.RemoveAll(golden)
