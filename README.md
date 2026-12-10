@@ -10,8 +10,8 @@ schemadiff reads any two sources into one model and reports what differs:
 
 It only ever reads the system catalog, needs a structure-only login, and never changes a database.
 
-**Status:** early development. `snapshot`, `diff`, `check` and `sql` (CREATE only) work on SQL Server
-and MySQL. See
+**Status:** early development. `snapshot`, `diff`, `check` and `sql` work on SQL Server and MySQL;
+`sql` writes CREATE and the safe kinds of ALTER. See
 [docs/design.md](docs/design.md).
 
 ## Using it
@@ -53,5 +53,11 @@ can act on it. Useful options:
 - `--db`, `--schema` and `--table` to narrow one run; `ignore:` in `schemadiff.yaml` to leave noise
   out every time.
 - `--extras` to list the tables a written schema does not declare.
+
+`sql SOURCE TARGET` prints SQL that brings TARGET in line with SOURCE; nothing runs it. It creates
+missing tables, adds missing columns and indexes, renames a column a written schema marks with
+`was: old_name`, and widens a column (a longer string, a bigger number, allowing nulls) when nothing
+depends on it. Everything else, including anything that drops or narrows, is left as a
+`-- manual:` line for a person to handle. It writes for SQL Server or MySQL.
 
 The login needs `VIEW DEFINITION` in each database it reads, and nothing more.
