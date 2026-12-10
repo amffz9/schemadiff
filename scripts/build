@@ -1,0 +1,21 @@
+#!/bin/sh
+# Builds schemadiff for each platform it ships on, into dist/.
+#
+#   scripts/build            every platform
+#   scripts/build linux      only the platforms whose name starts with "linux"
+
+set -e
+cd "$(dirname "$0")/.."
+
+version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+mkdir -p dist
+
+for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64 darwin/amd64; do
+	case "$target" in "$1"*) ;; *) continue ;; esac
+	os=${target%/*}
+	arch=${target#*/}
+	out="dist/schemadiff-$os-$arch"
+	[ "$os" = windows ] && out="$out.exe"
+	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out" ./cmd/schemadiff
+	echo "$out"
+done

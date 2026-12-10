@@ -14,6 +14,9 @@ import (
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 )
 
+// version is set by scripts/build.
+var version = "dev"
+
 // Exit codes, the same for every command.
 const (
 	exitOK    = 0
@@ -24,6 +27,7 @@ const usage = `Usage:
   schemadiff snapshot CONNECTION --out DIR [--db NAME]...
                                     write the structure of a connection's databases as YAML
   schemadiff conntest CONNECTION    connect and list the databases the login can see
+  schemadiff version                print the version
 
 A connection is a name from schemadiff.yaml in the current folder or from your logins file.
 `
@@ -42,6 +46,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return snapshot(args[1:], stdout, stderr)
 	case "conntest":
 		return connTest(args[1:], stdout, stderr)
+	case "version", "--version":
+		fmt.Fprintln(stdout, "schemadiff", version)
+		return exitOK
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

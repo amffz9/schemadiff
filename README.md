@@ -10,4 +10,29 @@ schemadiff reads any two sources into one model and reports what differs:
 
 It only ever reads the system catalog, needs a structure-only login, and never changes a database.
 
-**Status:** early development; only a connection test so far. See [docs/design.md](docs/design.md).
+**Status:** early development. `snapshot` works on SQL Server; `diff` comes next. See
+[docs/design.md](docs/design.md).
+
+## Using it
+
+Build it with `scripts/build`, which writes an executable for each platform to `dist/`.
+
+Put your logins in `logins.yaml` in your config folder (`~/.config/schemadiff` on Linux,
+`~/Library/Application Support/schemadiff` on macOS, `%AppData%\schemadiff` on Windows), and make it
+readable only by you (`chmod 600`):
+
+```yaml
+dev:
+  server: localhost:1433
+  user: reader
+  password: "..."
+```
+
+Then:
+
+```
+schemadiff conntest dev                      # check the login and what it can see
+schemadiff snapshot dev --out snapshots/dev  # write the structure of its databases as YAML
+```
+
+The login needs `VIEW DEFINITION` in each database it reads, and nothing more.
