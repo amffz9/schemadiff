@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/amffz9/schemadiff/internal/config"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 )
 
@@ -20,8 +21,9 @@ const (
 )
 
 const usage = `Usage:
-  schemadiff conntest ENV_VAR    connect to the SQL Server whose connection string is in ENV_VAR
-                                 and list the databases the login can see
+  schemadiff conntest CONNECTION    connect and list the databases the login can see
+
+A connection is a name from schemadiff.yaml in the current folder or from your logins file.
 `
 
 func main() {
@@ -45,16 +47,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// connTest connects with a connection string from an environment variable, then prints the
-// server, the login and each database's access, so a login can be checked before use.
+// connTest connects to a named connection, then prints the server, the login and each
+// database's access, so a login can be checked before use.
 func connTest(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		fmt.Fprint(stderr, usage)
 		return exitError
 	}
-	dsn := os.Getenv(args[0])
-	if dsn == "" {
-		fmt.Fprintf(stderr, "schemadiff: environment variable %s is not set\n", args[0])
+	dsn, err := connectionString(args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
 
@@ -66,6 +68,31 @@ func connTest(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	return exitOK
+}
+
+// connectionString finds the named connection in the project config and the user's logins.
+func connectionString(name string) (string, error) {
+	cfg, err := config.Load(config.FileName)
+	if err != nil {
+		return "", err
+	}
+	loginsPath, err := config.LoginsPath()
+	if err != nil {
+		return "", err
+	}
+	logins, err := config.LoadLogins(loginsPath)
+	if err != nil {
+		return "", err
+	}
+	t, err := config.Resolve(cfg, logins, loginsPath, name)
+	if err != nil {
+		return "", err
+	}
+	if t.DSN != "" {
+		return t.DSN, nil
+	}
+	l := t.Login
+	return sqlserver.ConnectionString(l.Server, l.User, l.Password, l.Encrypt, l.TrustServerCertificate), nil
 }
 
 func printConnTest(ctx context.Context, dsn string, w io.Writer) error {

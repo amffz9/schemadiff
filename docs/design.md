@@ -81,10 +81,8 @@ The tool's config, `schemadiff.yaml`:
 connections:
   dev:
     engine: sqlserver
-    dsn_env: SCHEMADIFF_DEV          # connection string comes from this environment variable
   prod:
     engine: sqlserver
-    dsn_env: SCHEMADIFF_PROD
     database_names: {Sales: Sales_Prod}   # a database named differently here
 scope:
   databases: [Sales, Inventory]
@@ -96,8 +94,26 @@ ignore:
       names: [row_version, changed_by]
 ```
 
-Connection strings come only from environment variables. The config names the variable and never
-holds a password.
+The config holds no logins, so it can be committed with the project. Each person keeps their logins
+in `logins.yaml` in their own config folder (`~/.config/schemadiff` on Linux,
+`~/Library/Application Support/schemadiff` on macOS, `%AppData%\schemadiff` on Windows), one entry
+per connection name:
+
+```yaml
+dev:
+  server: localhost:1435
+  user: reader
+  password: "..."
+  encrypt: true                    # true (the default), false or strict
+  trust_server_certificate: false  # true only for a server with a self-signed certificate
+```
+
+- schemadiff reads logins only from that folder, never from a project folder, so a login cannot be
+  committed with a project.
+- On Linux and macOS it refuses the file when other users can read it, as ssh does with its keys.
+- `dsn_env: VARIABLE` on a connection in the config takes a whole connection string from that
+  environment variable instead, for CI.
+- Every command, `conntest` included, takes a connection name, never a connection string.
 
 ## The YAML schema format
 

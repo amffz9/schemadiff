@@ -65,8 +65,8 @@ internal/...          one package per part of the design: config, YAML format, d
 - Only `main` prints errors and chooses the exit code: 0 for no differences, 1 for differences, 2 for
   an error.
 - Results go to stdout and messages go to stderr, so `--format json` output is always clean.
-- Connection strings come only from environment variables. They and passwords never appear in
-  output, errors, logs or committed files.
+- Logins come only from the user's logins file or an environment variable the config names.
+  Passwords and connection strings never appear in output, errors, logs or committed files.
 
 ## Database access
 

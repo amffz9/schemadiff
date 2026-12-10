@@ -2,7 +2,10 @@ module github.com/amffz9/schemadiff
 
 go 1.27.5
 
-require github.com/microsoft/go-mssqldb v1.12.0
+require (
+	github.com/microsoft/go-mssqldb v1.12.0
+	go.yaml.in/yaml/v4 v4.0.0
+)
 
 require (
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
