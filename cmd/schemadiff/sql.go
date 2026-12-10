@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/amffz9/schemadiff/internal/engine/mysql"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 	"github.com/amffz9/schemadiff/internal/model"
 )
@@ -18,17 +19,13 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var dbs stringList
 	fs.Var(&dbs, "db", "a database to read; repeat for more")
-	engine := fs.String("engine", "sqlserver", "the engine to write SQL for")
+	engine := fs.String("engine", "", "the engine to write SQL for; the default is the source's")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitError
 	}
 	if len(pos) < 1 || len(pos) > 2 {
-		fmt.Fprint(stderr, "Usage: schemadiff sql SOURCE [TARGET] [--db NAME]... [--engine sqlserver]\n")
-		return exitError
-	}
-	if *engine != "sqlserver" {
-		fmt.Fprintf(stderr, "schemadiff: SQL for %s is not written yet; only sqlserver\n", *engine)
+		fmt.Fprint(stderr, "Usage: schemadiff sql SOURCE [TARGET] [--db NAME]... [--engine sqlserver|mysql]\n")
 		return exitError
 	}
 
@@ -60,6 +57,27 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if *engine == "" {
+		// The target's engine, as the SQL is for it, else the source's.
+		engines := from.engines
+		if target != nil {
+			engines = target.engines
+		}
+		if len(engines) != 1 {
+			fmt.Fprintf(stderr, "schemadiff: %s is for %d engines; choose one with --engine\n", pos[len(pos)-1], len(engines))
+			return exitError
+		}
+		*engine = engines[0]
+	}
+	createScript := sqlserver.CreateScript
+	switch *engine {
+	case "sqlserver":
+	case "mysql":
+		createScript = mysql.CreateScript
+	default:
+		fmt.Fprintf(stderr, "schemadiff: no SQL for engine %q; choose sqlserver or mysql\n", *engine)
+		return exitError
+	}
 	if target != nil {
 		narrow(chosen, from, target)
 	} else {
@@ -85,7 +103,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		if len(tables) == 0 {
 			continue
 		}
-		script, warnings := sqlserver.CreateScript(tables)
+		script, warnings := createScript(tables)
 		fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, script)
 		for _, w := range warnings {
 			fmt.Fprintf(stderr, "warning: %s.%s\n", name, w)

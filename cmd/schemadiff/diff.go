@@ -23,6 +23,8 @@ type source struct {
 	dbs   map[string]model.Database
 	// written is true for a folder someone wrote, as opposed to a snapshot or a live database.
 	written bool
+	// engines are the engines the source is for: a connection's one, or a folder's list.
+	engines []string
 }
 
 // diffCmd compares two sources and lists what differs.
@@ -196,7 +198,8 @@ func loadFolder(dir string, stderr io.Writer) (*source, error) {
 	for _, p := range problems {
 		fmt.Fprintf(stderr, "warning: %s: %s\n", filepath.Join(dir, p.File), p.Msg)
 	}
-	s := &source{label: dir, dbs: map[string]model.Database{}, written: f.Manifest.Snapshot == nil}
+	s := &source{label: dir, dbs: map[string]model.Database{}, written: f.Manifest.Snapshot == nil,
+		engines: f.Manifest.Engines}
 	for _, db := range f.Databases {
 		s.dbs[db.Name] = db
 	}
@@ -223,7 +226,7 @@ func loadLive(ctx context.Context, name string, dbs []string) (*source, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	s := &source{label: name, dbs: map[string]model.Database{}}
+	s := &source{label: name, dbs: map[string]model.Database{}, engines: []string{target.Engine}}
 	for _, usual := range wanted {
 		db, err := c.ReadDatabase(ctx, serverName(usual, names))
 		if err != nil {

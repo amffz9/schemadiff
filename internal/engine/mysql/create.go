@@ -1,0 +1,237 @@
+package mysql
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/amffz9/schemadiff/internal/model"
+)
+
+// CreateScript returns the SQL that creates the tables in the current database: a CREATE TABLE
+// for each, with its keys, checks and indexes, then every foreign key once all the tables exist.
+// Warnings name what MySQL cannot hold and each choice it had to make.
+func CreateScript(tables []model.Table) (string, []string) {
+	var b strings.Builder
+	var warnings []string
+	warn := func(t model.Table, format string, args ...any) {
+		warnings = append(warnings, tableLabel(t)+": "+fmt.Sprintf(format, args...))
+	}
+	for _, t := range tables {
+		if t.Schema != "" {
+			warn(t, "MySQL has no schemas; the table is created in the current database")
+		}
+		for _, u := range t.Unsupported {
+			fmt.Fprintf(&b, "-- %s: not created: %s\n", tableLabel(t), u)
+		}
+		var lines []string
+		for _, c := range t.Columns {
+			line, err := columnSQL(c)
+			if err != nil {
+				warn(t, "column %s: %v", c.Name, err)
+				line = fmt.Sprintf("%s /* %v */", quote(c.Name), err)
+			}
+			if c.Collation != "" && c.Collation != strings.ToLower(c.Collation) {
+				warn(t, "column %s: collation %s is not a MySQL collation; left out", c.Name, c.Collation)
+			}
+			lines = append(lines, line)
+		}
+		if pk := t.PrimaryKey; pk != nil {
+			lines = append(lines, "PRIMARY KEY "+columnList(pk.Columns))
+		}
+		for _, u := range t.Uniques {
+			lines = append(lines, constraint(u.Name)+"UNIQUE "+columnList(u.Columns))
+		}
+		for _, ck := range t.Checks {
+			line := constraint(ck.Name) + "CHECK (" + ck.Expression + ")"
+			if ck.Disabled {
+				line += " NOT ENFORCED"
+			}
+			lines = append(lines, line)
+		}
+		for _, ix := range t.Indexes {
+			if ix.Filter != "" {
+				warn(t, "index %s has a filter, which MySQL does not have; left out", ix.Name)
+				continue
+			}
+			if len(ix.Include) > 0 {
+				warn(t, "index %s: MySQL has no included columns; created without them", ix.Name)
+			}
+			var cols []string
+			for _, c := range ix.Columns {
+				if c.Descending {
+					cols = append(cols, quote(c.Name)+" DESC")
+				} else {
+					cols = append(cols, quote(c.Name))
+				}
+			}
+			kind := "INDEX "
+			if ix.Unique {
+				kind = "UNIQUE INDEX "
+			}
+			name := ""
+			if ix.Name != "" {
+				name = quote(ix.Name) + " "
+			}
+			lines = append(lines, kind+name+"("+strings.Join(cols, ", ")+")")
+		}
+		fmt.Fprintf(&b, "CREATE TABLE %s (\n    %s\n);\n\n", quote(t.Name), strings.Join(lines, ",\n    "))
+	}
+	for _, t := range tables {
+		for _, fk := range t.ForeignKeys {
+			if fk.Disabled {
+				warn(t, "MySQL cannot disable one foreign key; it is created enabled")
+			}
+			ref := quote(fk.RefTable)
+			if fk.RefSchema != "" && fk.RefSchema != t.Schema {
+				ref = quote(fk.RefSchema) + "." + ref
+			}
+			stmt := "ALTER TABLE " + quote(t.Name) + " ADD " + constraint(fk.Name) + "FOREIGN KEY " +
+				columnList(fk.Columns) + " REFERENCES " + ref + " " + columnList(fk.RefColumns)
+			if fk.OnDelete != "" && fk.OnDelete != "no action" {
+				stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
+			}
+			if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
+				stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
+			}
+			b.WriteString(stmt + ";\n")
+		}
+	}
+	return b.String(), warnings
+}
+
+func tableLabel(t model.Table) string {
+	if t.Schema == "" {
+		return t.Name
+	}
+	return t.Schema + "." + t.Name
+}
+
+func quote(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+func columnList(cols []string) string {
+	var q []string
+	for _, c := range cols {
+		q = append(q, quote(c))
+	}
+	return "(" + strings.Join(q, ", ") + ")"
+}
+
+// constraint names a constraint, unless its name was generated: MySQL then makes a new one.
+func constraint(n model.Name) string {
+	if n.Name == "" || n.Generated {
+		return ""
+	}
+	return "CONSTRAINT " + quote(n.Name) + " "
+}
+
+func columnSQL(c model.Column) (string, error) {
+	typ, err := sqlType(c.Type)
+	if err != nil {
+		return "", err
+	}
+	s := quote(c.Name) + " " + typ
+	if c.Collation != "" && c.Collation == strings.ToLower(c.Collation) {
+		s += " COLLATE " + c.Collation
+	}
+	if c.Computed != "" {
+		s += " AS (" + c.Computed + ")"
+		if c.Persisted {
+			s += " STORED"
+		} else {
+			s += " VIRTUAL"
+		}
+	}
+	if c.Nullable {
+		s += " NULL"
+	} else {
+		s += " NOT NULL"
+	}
+	if c.Identity != nil {
+		s += " AUTO_INCREMENT"
+	}
+	if c.Default != "" && c.Computed == "" {
+		s += " DEFAULT " + defaultSQL(c.Default, typ)
+	}
+	return s, nil
+}
+
+var literal = regexp.MustCompile(`^('([^']|'')*'|-?[0-9.]+|null)$`)
+
+// defaultSQL turns a default into MySQL's: now becomes CURRENT_TIMESTAMP at the column's
+// precision, true and false become 1 and 0, and any other expression is put in brackets, as
+// MySQL requires.
+func defaultSQL(expr, typ string) string {
+	e := strings.TrimSpace(expr)
+	switch strings.ToLower(e) {
+	case "now":
+		if open := strings.Index(typ, "("); open > 0 {
+			return "CURRENT_TIMESTAMP" + typ[open:]
+		}
+		return "CURRENT_TIMESTAMP"
+	case "true":
+		return "1"
+	case "false":
+		return "0"
+	}
+	if literal.MatchString(strings.ToLower(e)) || strings.HasPrefix(strings.ToUpper(e), "CURRENT_TIMESTAMP") {
+		return e
+	}
+	return "(" + e + ")"
+}
+
+var typeRE = regexp.MustCompile(`^([a-z_0-9]+:)?([a-z_0-9]+)(\(([^()]*)\))?(.*)$`)
+
+// sqlType is the MySQL type for a YAML type: the reverse of yamlType.
+func sqlType(yamlType string) (string, error) {
+	if rest, ok := strings.CutPrefix(yamlType, nativePrefix); ok {
+		return rest, nil
+	}
+	m := typeRE.FindStringSubmatch(yamlType)
+	if m == nil {
+		return "", fmt.Errorf("unknown type %q", yamlType)
+	}
+	if m[1] != "" {
+		return "", fmt.Errorf("%s has no MySQL type", yamlType)
+	}
+	name, sized, size, word := m[2], m[3] != "", m[4], strings.TrimSpace(m[5])
+	orDefault := func(sqlName, def string) string {
+		if sized {
+			return sqlName + "(" + size + ")"
+		}
+		return sqlName + def
+	}
+	charset := ""
+	if word == "8bit" {
+		charset = " CHARACTER SET latin1"
+	}
+	switch name {
+	case "int", "bigint", "smallint", "date":
+		return name, nil
+	case "bool":
+		return "tinyint(1)", nil
+	case "uuid":
+		return "char(36)", nil
+	case "float":
+		return "double", nil
+	case "decimal":
+		return orDefault("decimal", "(10,0)"), nil
+	case "time":
+		return orDefault("time", ""), nil
+	case "datetime":
+		return orDefault("datetime", ""), nil
+	case "string":
+		if !sized || size == "max" {
+			return "longtext" + charset, nil
+		}
+		return "varchar(" + size + ")" + charset, nil
+	case "binary":
+		if !sized || size == "max" {
+			return "longblob", nil
+		}
+		return "varbinary(" + size + ")", nil
+	}
+	return "", fmt.Errorf("unknown type %q", yamlType)
+}

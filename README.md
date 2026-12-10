@@ -10,8 +10,8 @@ schemadiff reads any two sources into one model and reports what differs:
 
 It only ever reads the system catalog, needs a structure-only login, and never changes a database.
 
-**Status:** early development. `snapshot`, `diff` and `check` work on SQL Server and MySQL; `sql`
-(CREATE only) works on SQL Server. See
+**Status:** early development. `snapshot`, `diff`, `check` and `sql` (CREATE only) work on SQL Server
+and MySQL. See
 [docs/design.md](docs/design.md).
 
 ## Using it

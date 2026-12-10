@@ -74,6 +74,10 @@ func TestMySQLCommands(t *testing.T) {
 		}
 	}
 	runOK(exitOK, "check", "snap")
+	if out := runOK(exitOK, "sql", "snap"); !strings.Contains(out, "CREATE TABLE `Orders`") ||
+		!strings.Contains(out, "`points` int unsigned NOT NULL DEFAULT 0") {
+		t.Errorf("sql for the MySQL snapshot:\n%s", out)
+	}
 	runOK(exitOK, "diff", "snap", "shop")
 
 	if _, err := db.ExecContext(ctx, "ALTER TABLE ShopTest.Customers MODIFY name varchar(120) NOT NULL DEFAULT 'new'"); err != nil {
