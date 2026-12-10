@@ -244,6 +244,32 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff after widening: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	// New constraints are added.
+	for _, stmt := range []string{
+		"ALTER TABLE sales.Orders ADD CONSTRAINT CK_Orders_memo CHECK (memo <> N''x'')",
+		"ALTER TABLE sales.Orders ADD CONSTRAINT UQ_Orders_memo UNIQUE (memo)",
+	} {
+		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
+	constraints := stdout.String()
+	if !strings.Contains(constraints, "ADD CONSTRAINT [UQ_Orders_memo] UNIQUE") ||
+		!strings.Contains(constraints, "ADD CONSTRAINT [CK_Orders_memo] CHECK") || strings.Contains(constraints, "manual") {
+		t.Fatalf("constraint script:\n%s%s", constraints, stderr.String())
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", constraints); err != nil {
+		t.Fatalf("running the script: %v\n%s", err, constraints)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff after adding constraints: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
 	if *update {
 		os.RemoveAll(golden)
 	}
