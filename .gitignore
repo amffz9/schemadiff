@@ -1,0 +1,13 @@
+# Build output
+/schemadiff
+/schemadiff.exe
+/bin/
+/dist/
+
+# Local settings and secrets
+.env
+.env.*
+*.local.yaml
+
+# Scratch
+/tmp/

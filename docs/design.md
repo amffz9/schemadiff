@@ -1,0 +1,347 @@
+# schemadiff design
+
+## What schemadiff is
+
+schemadiff compares the structure of databases: databases, schemas, tables, columns, indexes, keys
+and constraints. It never reads rows.
+
+- Compares any two sources: a live database, a saved snapshot, or a written schema.
+- The same command works on dev, staging and live. Whoever has access to a server runs it there.
+- One readable YAML format with portable types for every database type. SQL Server first, MySQL next.
+- Written in Go: one executable per platform, nothing else to install.
+
+Out of scope:
+
+- Comparing or moving data.
+- Changing a database. It can print SQL for a person to review and apply; it never runs it.
+- Parsing SQL files. The first YAML comes from a snapshot of a real database.
+- Containers or scratch databases.
+
+## How it works
+
+```
+  Database                 Snapshot                 Written schema
+  (dev, staging or live,   (YAML saved from a       (YAML files you edit,
+   read by its engine)      database at one time)    the source of truth)
+        |                        |                        |
+        v                        v                        v
+  +-------------------------------------------------------------------+
+  | Shared model: databases, schemas, tables, columns, indexes, keys  |
+  | and constraints, one shape for every engine                       |
+  +-------------------------------------------------------------------+
+        |                                              |
+        v                                              | snapshot
+  +----------------------------------------------+     v
+  | Diff: compares two sources, within the scope |   Snapshot file
+  | and ignore patterns                          |   (YAML of one database)
+  +----------------------------------------------+
+        | diff                  | sql
+        v                       v
+  Report                    SQL to review
+  (text, or JSON)           (CREATE / ALTER, printed, never run)
+```
+
+Every source is read into the same model first, so the diff never needs to know which engine or
+file format each side came from.
+
+## Commands
+
+Four commands; every one takes its sources the same way.
+
+| Command | What it does | Example |
+| --- | --- | --- |
+| `snapshot` | Reads a database's structure and writes it as YAML | `schemadiff snapshot dev --out snapshots/dev` |
+| `diff` | Compares two sources and lists what differs | `schemadiff diff schema/ dev` |
+| `check` | Checks that YAML schema files are valid | `schemadiff check schema/` |
+| `sql` | Prints the SQL that would make the second source match the first, for review only. With `--engine mysql` and one source, writes `CREATE` statements for another engine, warning about anything it cannot convert | `schemadiff sql schema/ dev` |
+
+- A source is a connection name from the config, a snapshot folder or a schema folder.
+- Output is readable text by default; `--format json` is for other tools.
+- Exit codes are the same for every command: 0 means success with no differences, 1 means
+  differences were found, 2 means an error, including missing permissions. A git hook should treat
+  1 as a warning.
+- A dropped column and an added column of the same type are reported as a possible rename.
+
+## Scope and config
+
+A comparison covers only what you choose, so the many unused databases on a server never show up.
+
+1. **Declared tables are compared in full:** every column, index and key. Tables the written schema
+   does not declare are skipped, with a count line ("37 tables not in the schema; `--extras` lists
+   them").
+2. **Config scope** sets which databases and schemas count when comparing two servers, such as
+   production against staging.
+3. **Command-line filters** narrow one run: `--db Sales --schema dbo --table 'Order*'`.
+4. **Ignore patterns** drop noise when comparing, never when taking a snapshot. Column ignores are
+   tied to table patterns, so they cannot hide drift elsewhere.
+
+The tool's config, `schemadiff.yaml`:
+
+```yaml
+connections:
+  dev:
+    engine: sqlserver
+    dsn_env: SCHEMADIFF_DEV          # connection string comes from this environment variable
+  prod:
+    engine: sqlserver
+    dsn_env: SCHEMADIFF_PROD
+    database_names: {Sales: Sales_Prod}   # a database named differently here
+scope:
+  databases: [Sales, Inventory]
+  exclude_schemas: [archive]
+ignore:
+  tables: ["sysdiagrams", "tmp_*", "*_backup"]
+  columns:
+    - tables: ["audit.*"]
+      names: [row_version, changed_by]
+```
+
+Connection strings come only from environment variables. The config names the variable and never
+holds a password.
+
+## The YAML schema format
+
+A table fits in a few lines; detail is added only where it matters. Each column is one line in the
+compact form, and any column can switch to a long form.
+
+```yaml
+table: Orders
+columns:
+  id: int pk identity
+  customer_id: int not null -> Customers.id
+  status: string(20) not null default 'new'
+  total: money
+  created_on: datetime default now
+indexes:
+  - customer_id
+  - status, created_on unique
+```
+
+A column line is its type, then any of these words in any order:
+
+| Word | Meaning |
+| --- | --- |
+| `pk` | Primary key; implies `not null`. A key on several columns goes in `primary_key: [a, b]`. |
+| `identity` | Auto-numbered, seed 1, step 1 |
+| `not null` | Columns allow null unless they say this |
+| `unique` | Unique constraint on this column alone |
+| `default <expression>` | Default value; `now` means the engine's current date and time |
+| `-> Table.column` | Foreign key; `-> schema.Table.column` for another schema |
+
+### Portable types
+
+Schemas use portable types by default, so the same file can describe a table on any engine. Each
+engine maps them to its own types (a first draft; the type tests settle it):
+
+| Portable type | SQL Server | MySQL |
+| --- | --- | --- |
+| `int`, `bigint`, `smallint` | same | same |
+| `bool` | `bit` | `tinyint(1)` |
+| `decimal(p,s)` | `decimal(p,s)` | `decimal(p,s)` |
+| `float` | `float(53)` | `double` |
+| `string(n)`, `string(max)` | `nvarchar(n)`, `nvarchar(max)` | `varchar(n)`, `longtext` (utf8mb4) |
+| `date`, `time`, `datetime` | `date`, `time`, `datetime2` | `date`, `time`, `datetime(6)` |
+| `binary(n)`, `binary(max)` | `varbinary(n)`, `varbinary(max)` | `varbinary(n)`, `longblob` |
+| `uuid` | `uniqueidentifier` | `char(36)`, with a warning |
+
+Lengths and precision are optional. `string(50)` must be exactly 50 characters, `string(max)` must be
+unlimited, and a bare `string` matches any length, so leaving a length out never reports a change.
+The same holds for `binary`, `decimal`, `datetime` and every other type with a size. When `sql` must
+create a new column without a size, it uses `max` for `string` and `binary`, and the engine's
+default, with a warning, for the rest.
+
+Strings are Unicode unless they say otherwise. `string(50) 8bit` is a non-Unicode column (`varchar`
+on SQL Server, a single-byte character set on MySQL), and `string(50) any` matches either. Each
+engine works this out from the type plus the character set or collation: SQL Server's `n` types are
+always Unicode and `varchar` is Unicode only under a `_UTF8` collation; a MySQL column's character
+set decides it. MySQL's older `utf8` (`utf8mb3`) is read with a warning, since it cannot hold every
+Unicode character, and new MySQL columns always use `utf8mb4`. The collation's own name (case and
+accent rules) stays a separate, engine-specific property.
+
+- **Native types** are allowed where nothing portable fits, written with the engine's name:
+  `sqlserver:datetimeoffset`, `sqlserver:money`.
+- **Snapshots** write the portable type whenever the native type maps back to it exactly, and the
+  native type otherwise.
+- **Expressions** are portable when they use only `now`, `true`, `false`, numbers, quoted strings and
+  comparisons. Anything else is kept as written and counts as native.
+- **Target engines:** the manifest lists every engine a schema must work on. `check` warns about each
+  native type, expression or feature that has no equivalent on one of them, and `--strict` makes
+  those warnings errors.
+
+The long form, for a column that needs more:
+
+```yaml
+  code:
+    type: string(20)
+    nullable: false
+    collation: Latin1_General_CS_AS
+    check: code <> ''
+```
+
+An index line lists its columns, then optional `unique`, `clustered`, `include (a, b)` or
+`where <filter>`. An index without a name is matched by its columns.
+
+### Project types
+
+A manifest at the root of each schema folder names its target engines and any types the project
+reuses:
+
+```yaml
+# _schema.yaml at the root of a schema folder
+format: 1
+engines: [sqlserver, mysql]    # every engine this schema must work on
+types:
+  money: decimal(19,4)
+  email: string(255)
+  flag: bool not null default false
+```
+
+- A project type can carry words as well as a base type, as `flag` does.
+- Collations are engine-specific, so a column names one only when it differs from the database
+  default.
+- A snapshot's manifest also records its source engine, the time it was taken and the server version.
+
+### Rules
+
+- Leaving something out means a definite value, never "don't care": no `default` means no default,
+  and no collation means the database's default. Sizes are the one exception: a type without a
+  length or precision matches any.
+- Unknown keys or words are errors, so a typo cannot quietly change the meaning.
+- Column order is the file's order. A different order is reported as a note and fails only with
+  `--strict-order`.
+- Expressions (defaults, checks, computed columns, index filters) are compared after removing outer
+  brackets, spaces and letter case, so `GETDATE()` matches the `(getdate())` that SQL Server stores.
+- Names the database generates, such as `DF__Orders__created__1A2B3C`, are not compared; those
+  objects are matched by their columns instead.
+- One file per table at `<database>/<schema>/<table>.yaml` (`<database>/<table>.yaml` for MySQL).
+  The `table:` inside the file is what counts; `check` warns when the path disagrees.
+- Snapshots are written in the compact form wherever nothing is lost, in a fixed order, so two
+  snapshots can also be compared with plain `git diff`.
+
+## Engines
+
+Each database type is one Go package behind one interface. The diff and the output never know which
+engine they are working with.
+
+| Part | What an engine provides |
+| --- | --- |
+| Connect | Opens a connection and checks its permissions in each database |
+| Read | Reads the system catalog into the shared model, within the scope |
+| Types | Turns what the catalog stores into the YAML spelling, and back |
+| SQL | Writes `CREATE` and later `ALTER` statements (needed only for the `sql` command) |
+
+| Engine | Catalog it reads | Go driver | When |
+| --- | --- | --- | --- |
+| SQL Server | `sys.*` catalog views | `microsoft/go-mssqldb` | First |
+| MySQL | `information_schema` | `go-sql-driver/mysql` | Second |
+
+Both drivers are pure Go, so the executable needs no client libraries on the server.
+
+### What the model covers
+
+- **Columns:** type, nullability, identity seed and step, default, collation, computed definition
+  and whether it is stored.
+- **Keys and constraints:** primary key (clustered or not), unique constraints (kept apart from
+  unique indexes), check constraints, foreign keys with their delete and update actions and whether
+  they are disabled.
+- **Indexes:** columns and their direction, unique, clustered, included columns, filter.
+- **Anything else a reader meets** (temporal tables, columnstore or spatial indexes) is listed as
+  `unsupported`, never dropped silently.
+
+### Types take real work
+
+Catalogs do not store types the way people write them. On SQL Server, `nvarchar(50)` is stored as
+100 bytes, `nvarchar(max)` as -1, `decimal(18)` as `decimal(18,0)`, and alias types point at a base
+type. MySQL 8 drops display widths such as `int(11)`.
+
+Each engine therefore starts with a type test: every type the engine has, what its catalog reports,
+and the YAML spelling. It is written before the diff, and adding an engine means one package plus
+that test against a real instance.
+
+## Access and safety
+
+schemadiff needs a login that can see structure and nothing else, and it only ever reads.
+
+### Logging in
+
+- **Username and password** (a SQL Server login or a MySQL user): supported from v0.1.
+- **Windows authentication** (SQL Server): an option. On Windows it can use the signed-in user. On
+  Linux and macOS it needs NTLM with a `DOMAIN\user` name and password, or Kerberos with extra
+  setup. The first connection test decides how much of this v0.1 includes.
+
+### Permissions
+
+- **SQL Server:** `VIEW DEFINITION` in each database, plus a way into each database: a user in it, or
+  `CONNECT ANY DATABASE` on the server. `VIEW ANY DEFINITION` alone does not let a login into a
+  database. No `SELECT`.
+- **MySQL:** `REFERENCES` on each database is expected to show tables without allowing row reads,
+  and `SHOW VIEW` adds view definitions. To be tested.
+- **Checked first:** catalog views return nothing, not an error, when a permission is missing.
+  schemadiff checks its permissions in each database before reading and stops with exit code 2 if
+  they fall short, so a weak login cannot look like a clean match.
+- **Read-only by design:** it runs `SELECT` on catalog views only, naming each database in the query
+  rather than switching with `USE`. The `sql` command prints statements; nothing in schemadiff runs
+  them.
+- **Caveat:** `VIEW DEFINITION` also shows the source of views and stored procedures, including
+  anything hard-coded in them.
+
+| Where | Who runs it |
+| --- | --- |
+| Dev | Any developer |
+| Staging, production | Only people who hold a structure-only login there |
+
+A saved snapshot lets anyone compare against a server later without connecting to it again.
+
+## Milestones
+
+Each version is useful on its own. Generating `CREATE` comes before MySQL, because only generated
+setup scripts stop hand-kept copies drifting.
+
+0. **Connection test, about an hour.** Connect to each real server with the real login and run one
+   catalog query. It settles authentication and TLS before any design depends on them.
+1. **v0.1, SQL Server snapshot.** `snapshot` in the final format, written the same way every time,
+   plus the SQL Server type test. Two snapshot folders can already be compared with `git diff`.
+2. **v0.2, diff and written schema.** `diff` between any two sources, `check`, scope, ignore patterns
+   and the permission check.
+3. **v0.3, CREATE output.** `sql` for new tables on SQL Server, so a project can generate its setup
+   scripts from the YAML.
+4. **v0.4, MySQL.** The second engine and its type test, plus `CREATE` output for MySQL, which also
+   gives conversion between engines.
+5. **v0.5, ALTER output.** `sql` for changed tables. Renames are marked with `was: old_name` on the
+   column. Changes that need a table rebuild are printed as `-- manual:` comments, not attempted.
+6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
+
+A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git
+hook that warns when the written schema and a database disagree.
+
+## Decisions and open questions
+
+Decided:
+
+- **Tables first.** Views, procedures and triggers come later, compared by name plus a hash of their
+  normalized text.
+- **Portable types by default.** Native types are allowed and flagged when they cannot move to a
+  target engine. Most schemas never change engine, but portability costs little: each engine needs a
+  type mapping to compare anyway, and the format is the expensive part to change later. Conversion
+  checks are built only for engines actually in use.
+- **A project's YAML lives in its own folder** beside any SQL files. It replaces hand-kept SQL one
+  database at a time, once `CREATE` output exists, and the two are never both edited by hand.
+
+Open:
+
+- [ ] License for the public release. MIT is the likely choice; both drivers allow it.
+- [ ] Windows authentication on Linux and macOS: NTLM only, or Kerberos too? The connection test
+      decides.
+- [ ] Does `REFERENCES` give MySQL a structure-only login? Test it on a dev server.
+- [ ] Which Go YAML library: check that it is still maintained and can report unknown keys.
+
+## Later idea: switching the database with the git branch
+
+A dev-only way to give each git branch its own table structure.
+
+- **Dolt** already does this for MySQL: a MySQL-compatible database with git-style branches, schema
+  included.
+- Nothing like it is known for SQL Server.
+- **Simpler first try:** one dev database per branch. A post-checkout hook clones or picks the
+  branch's database and points the app config at it, with no proxy in between.
+- schemadiff helps either way: it shows what differs between two branches' databases.
