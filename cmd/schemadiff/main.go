@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/amffz9/schemadiff/internal/engine"
 	"github.com/amffz9/schemadiff/internal/engine/mysql"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
+	"github.com/amffz9/schemadiff/internal/schemafile"
 )
 
 // version is set by scripts/build.
@@ -36,7 +39,8 @@ const usage = `Usage:
                                     [--engine sqlserver|mysql]
   schemadiff check FOLDER [--strict] [--format text|json]
                                     list problems in a schema or snapshot folder's files
-  schemadiff conntest CONNECTION    connect and list the databases the login can see
+  schemadiff conntest CONNECTION    connect and list the databases the login can see; without a
+                                    connection, list them or say how to set one up
   schemadiff version                print the version
 
 Exit codes: 0 nothing differs, 1 differences or problems found, 2 an error.
@@ -49,7 +53,8 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprintf(stderr, "%s\n", usage)
+		connections(stderr)
 		return exitError
 	}
 	switch args[0] {
@@ -78,6 +83,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 // connTest connects to a named connection, then prints the server, the login and each
 // database's access, so a login can be checked before use.
 func connTest(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		return connections(stderr)
+	}
 	if len(args) != 1 {
 		fmt.Fprint(stderr, usage)
 		return exitError
@@ -98,19 +106,59 @@ func connTest(args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// loadTarget reads the project config and the user's logins, and finds the named connection.
-func loadTarget(name string) (config.Config, config.Target, error) {
+// connections lists the connections there are to use or, when there are none, says how to set up
+// the first. It returns exitError, as it runs where a command was not given a connection.
+func connections(w io.Writer) int {
+	cfg, logins, loginsPath, err := loadSetup()
+	if err != nil {
+		fmt.Fprintf(w, "schemadiff: %v\n", err)
+		return exitError
+	}
+	if names := config.Names(cfg, logins); len(names) > 0 {
+		fmt.Fprintf(w, "Connections: %s\nCheck one with: schemadiff conntest NAME\n", strings.Join(names, ", "))
+		return exitError
+	}
+	fmt.Fprintf(w, "No connections are set up yet; only folders can be read. %s\n", config.SetupSteps("dev", "sqlserver", loginsPath))
+	return exitError
+}
+
+// loadSetup reads the project config and the user's logins, and says where the logins live.
+func loadSetup() (config.Config, map[string]config.Login, string, error) {
 	cfg, err := config.Load(config.FileName)
 	if err != nil {
-		return cfg, config.Target{}, err
+		return cfg, nil, "", err
 	}
 	loginsPath, err := config.LoginsPath()
 	if err != nil {
-		return cfg, config.Target{}, err
+		return cfg, nil, "", err
 	}
 	logins, err := config.LoadLogins(loginsPath)
+	return cfg, logins, loginsPath, err
+}
+
+// notFolder explains a source that is meant as a folder but is not a schema folder, or returns
+// nil when the name could be a connection.
+func notFolder(name string) error {
+	info, err := os.Stat(name)
+	switch {
+	case err == nil && info.IsDir():
+		return fmt.Errorf("%s is a folder but has no %s, so it is not a schema or snapshot folder", name, schemafile.ManifestName)
+	case strings.ContainsAny(name, `/\`):
+		return fmt.Errorf("there is no folder %s; snapshot makes one, or check the folder you are in", name)
+	}
+	return nil
+}
+
+// loadTarget reads the project config and the user's logins, and finds the named connection.
+func loadTarget(name string) (config.Config, config.Target, error) {
+	cfg, logins, loginsPath, err := loadSetup()
 	if err != nil {
 		return cfg, config.Target{}, err
+	}
+	if !slices.Contains(config.Names(cfg, logins), name) {
+		if err := notFolder(name); err != nil {
+			return cfg, config.Target{}, err
+		}
 	}
 	t, err := config.Resolve(cfg, logins, loginsPath, name)
 	return cfg, t, err
@@ -133,15 +181,25 @@ func openConn(ctx context.Context, t config.Target) (engine.Conn, error) {
 	if t.Engine == "mysql" {
 		c, err := mysql.Open(ctx, dsn(t))
 		if err != nil {
-			return nil, err
+			return nil, certificateHint(err, t)
 		}
 		return c, nil
 	}
 	c, err := sqlserver.Open(ctx, dsn(t))
 	if err != nil {
-		return nil, err
+		return nil, certificateHint(err, t)
 	}
 	return c, nil
+}
+
+// certificateHint adds what to do when a connection failed because the server's certificate could
+// not be checked, as with the self-signed one a dev server makes for itself.
+func certificateHint(err error, t config.Target) error {
+	if t.DSN != "" || !strings.Contains(err.Error(), "failed to verify certificate") {
+		return err
+	}
+	return fmt.Errorf("%w\n\nIf this server uses a self-signed certificate and you trust the network to it, add this to\n"+
+		"login %s in your logins file:\n\n    trust_server_certificate: true", err, t.Name)
 }
 
 // productNames are the engines' names as people know them.

@@ -39,7 +39,7 @@ Every command reads one or two sources, and each can be any of three kinds:
 | A snapshot | a folder, such as `snapshots/dev` | what `snapshot` wrote: every table of a server, as YAML |
 | A written schema | a folder, such as `schema/` | YAML a person keeps, describing what the database should be |
 
-A name that is an existing folder is read as a folder; anything else is a connection.
+A folder that holds a `_schema.yaml` is read as a folder; any other name is a connection.
 
 A snapshot and a written schema look alike. The difference is that a written schema declares what
 it covers. Tables a database has but the written schema leaves out are reported apart, not as
@@ -76,7 +76,8 @@ legacy:
   trust_server_certificate: true   # for a server with a self-signed certificate
 ```
 
-Each top-level name is a connection name, which you pass to the commands.
+Each top-level name is a connection name, which you pass to the commands. `schemadiff conntest` with
+no name lists them or, when there are none yet, prints the steps to add the first.
 
 ### Taking the login from a file the project already has
 
@@ -420,7 +421,8 @@ Give the CI job its connection string through `dsn_env`, so it needs no logins f
 
 | Message | What to do |
 | --- | --- |
-| `no login for connection X` | add `X` to your logins file, or give it a `dsn_env` in `schemadiff.yaml` |
+| `no login for connection X` | follow the steps it prints, which add `X` to your logins file, or give `X` a `dsn_env` in `schemadiff.yaml` |
+| `there is no folder X` | check the path and the folder you are in; `snapshot` makes a new one |
 | `logins.yaml can be read by other users` | `chmod 600` it |
 | `the login cannot read the structure of: X` | grant the rights under [What the login needs](#what-the-login-needs), or leave X out with `--db` or `scope:` |
 | `the login can enter no user databases` | the login has no way into any database; see the same section |

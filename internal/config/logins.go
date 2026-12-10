@@ -46,7 +46,7 @@ func LoadLogins(path string) (map[string]Login, error) {
 		return nil, err
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s can be read by other users; run: chmod 600 %s", path, path)
+		return nil, fmt.Errorf("%s can be read by other users; run: %s", path, chmod(path))
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -103,13 +103,13 @@ func Resolve(cfg Config, logins map[string]Login, loginsPath, name string) (Targ
 	if inConfig && conn.DSNEnv != "" {
 		t.DSN = os.Getenv(conn.DSNEnv)
 		if t.DSN == "" {
-			return t, fmt.Errorf("connection %s: environment variable %s is not set", name, conn.DSNEnv)
+			return t, noDSN(name, t.Engine, conn.DSNEnv)
 		}
 		return t, nil
 	}
 	login, ok := logins[name]
 	if !ok {
-		return t, fmt.Errorf("no login for connection %s: add one to %s", name, loginsPath)
+		return t, noLogin(name, t.Engine, loginsPath, logins)
 	}
 	if c := login.Credentials; c != nil {
 		// Read now, not with the logins file, so one login's missing file does not stop the rest.
