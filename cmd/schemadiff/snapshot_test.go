@@ -152,6 +152,13 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff of the written schema: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "test", "schema"}, &stdout, &stderr); code != exitOK ||
+		!strings.Contains(stderr.String(), "1 tables are not in schema") {
+		t.Errorf("diff with the written schema second: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
 	// A change to the database shows up.
 	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ADD note nvarchar(50) NULL'"); err != nil {
 		t.Fatal(err)

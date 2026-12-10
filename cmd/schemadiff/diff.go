@@ -77,7 +77,7 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	a, b := sides[0], sides[1]
 
-	opts := diff.Options{DeclaredOnly: a.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
+	opts := diff.Options{DeclaredA: a.written, DeclaredB: b.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
 	cfg, err := config.Load(config.FileName)
 	if err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
@@ -160,10 +160,10 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 		if len(skipped) > 0 {
 			if *extras {
 				for _, s := range skipped {
-					fmt.Fprintf(stdout, "not in %s: %s\n", a.label, s)
+					fmt.Fprintf(stdout, "not in %s: %s\n", writtenLabel(a, b), s)
 				}
 			} else {
-				fmt.Fprintf(stderr, "%d tables are not in %s; --extras lists them.\n", len(skipped), a.label)
+				fmt.Fprintf(stderr, "%d tables are not in %s; --extras lists them.\n", len(skipped), writtenLabel(a, b))
 			}
 		}
 		if !found {
@@ -243,4 +243,12 @@ func sortedNames(maps ...map[string]model.Database) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// writtenLabel names the written schema of the two sides, for messages about skipped tables.
+func writtenLabel(a, b *source) string {
+	if a.written {
+		return a.label
+	}
+	return b.label
 }

@@ -98,12 +98,18 @@ func describe(r Result) string {
 func TestCompareMatchingSchema(t *testing.T) {
 	other := model.Table{Schema: "dbo", Name: "Audit", Columns: []model.Column{{Name: "id", Type: "int"}}}
 	r := Compare(model.Database{Tables: []model.Table{written}}, model.Database{Tables: []model.Table{live, other}},
-		Options{DeclaredOnly: true})
+		Options{DeclaredA: true})
 	if len(r.Differences) != 0 {
 		t.Errorf("want no differences, got:\n%s", describe(r))
 	}
 	if len(r.Skipped) != 1 || r.Skipped[0] != "dbo.Audit" {
 		t.Errorf("skipped = %v, want [dbo.Audit]", r.Skipped)
+	}
+	// The same with the written schema second.
+	r = Compare(model.Database{Tables: []model.Table{live, other}}, model.Database{Tables: []model.Table{written}},
+		Options{DeclaredB: true})
+	if len(r.Skipped) != 1 {
+		t.Errorf("written schema second: skipped = %v, want [dbo.Audit]", r.Skipped)
 	}
 }
 

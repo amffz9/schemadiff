@@ -12,9 +12,9 @@ import (
 
 // Options changes how two databases are compared.
 type Options struct {
-	// DeclaredOnly skips tables that the first database does not have, as when it is a written
-	// schema that declares only some of a database's tables.
-	DeclaredOnly bool
+	// DeclaredA and DeclaredB mark a side as a written schema, which declares only some of a
+	// database's tables: tables only the other side has are then skipped and counted.
+	DeclaredA, DeclaredB bool
 	// IgnoreNames compares keys, indexes and constraints by their definition alone.
 	IgnoreNames bool
 	// StrictOrder makes a different column order a difference rather than a note.
@@ -35,7 +35,7 @@ type Difference struct {
 // Result is the outcome of comparing two databases.
 type Result struct {
 	Differences []Difference
-	// Skipped counts the tables only B has that were skipped under DeclaredOnly.
+	// Skipped lists the tables skipped because a written schema does not declare them.
 	Skipped []string
 }
 
@@ -49,10 +49,10 @@ func Compare(a, b model.Database, opts Options) Result {
 		switch {
 		case inA && inB:
 			r.Differences = append(r.Differences, compareTables(name, ta, tb, opts)...)
+		case inA && opts.DeclaredB, inB && opts.DeclaredA:
+			r.Skipped = append(r.Skipped, name)
 		case inA:
 			r.Differences = append(r.Differences, Difference{Table: name, What: "table", A: "present"})
-		case opts.DeclaredOnly:
-			r.Skipped = append(r.Skipped, name)
 		default:
 			r.Differences = append(r.Differences, Difference{Table: name, What: "table", B: "present"})
 		}
