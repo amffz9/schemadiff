@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -429,5 +430,23 @@ func TestCheckCommand(t *testing.T) {
 	}
 	if code := run([]string{"check", two, "--strict"}, &stdout, &stderr); code != exitFound {
 		t.Errorf("--strict: exit %d, want %d", code, exitFound)
+	}
+	stdout.Reset()
+	if code := run([]string{"check", two, "--format", "json"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("--format json: exit %d", code)
+	}
+	var report struct {
+		Tables   int
+		Problems []struct {
+			File, Message string
+			Warning       bool
+		}
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	if report.Tables != 1 || len(report.Problems) != 1 || !report.Problems[0].Warning ||
+		report.Problems[0].File != "Sales/dbo/Orders.yaml" {
+		t.Errorf("json report: %+v", report)
 	}
 }

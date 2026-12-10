@@ -46,7 +46,7 @@ file format each side came from.
 
 ## Commands
 
-Four commands; every one takes its sources the same way.
+Five commands; every one takes its sources the same way.
 
 | Command | What it does | Example |
 | --- | --- | --- |
@@ -54,6 +54,7 @@ Four commands; every one takes its sources the same way.
 | `diff` | Compares two sources and lists what differs | `schemadiff diff schema/ dev` |
 | `check` | Checks that YAML schema files are valid | `schemadiff check schema/` |
 | `sql` | Prints the SQL that would make the second source match the first, for review only. With `--engine mysql` and one source, writes `CREATE` statements for another engine, warning about anything it cannot convert | `schemadiff sql schema/ dev` |
+| `conntest` | Connects, then lists the server, the login, how the connection is encrypted, and each database with what the login can do in it | `schemadiff conntest dev` |
 
 - A source is a connection name from the config, a snapshot folder or a schema folder.
 - Output is readable text by default; `--format json` is for other tools.
@@ -102,6 +103,7 @@ per connection name:
 
 ```yaml
 dev:
+  engine: sqlserver                # or mysql; sqlserver is the default
   server: localhost:1435
   user: reader
   password: "..."

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -17,12 +18,13 @@ func check(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	strict := fs.Bool("strict", false, "count warnings, such as types one target engine lacks, as errors")
+	format := fs.String("format", "text", "text or json")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return exitError
 	}
-	if len(pos) != 1 {
-		fmt.Fprint(stderr, "Usage: schemadiff check FOLDER [--strict]\n")
+	if len(pos) != 1 || (*format != "text" && *format != "json") {
+		fmt.Fprint(stderr, "Usage: schemadiff check FOLDER [--strict] [--format text|json]\n")
 		return exitError
 	}
 	f, problems, err := schemafile.ReadFolder(pos[0])
@@ -32,7 +34,6 @@ func check(args []string, stdout, stderr io.Writer) int {
 	}
 	errs := 0
 	for _, p := range problems {
-		fmt.Fprintln(stdout, p)
 		if !p.Warning {
 			errs++
 		}
@@ -41,8 +42,34 @@ func check(args []string, stdout, stderr io.Writer) int {
 	for _, db := range f.Databases {
 		tables += len(db.Tables)
 	}
-	fmt.Fprintf(stderr, "Checked %d tables in %d databases: %d errors, %d warnings.\n",
-		tables, len(f.Databases), errs, len(problems)-errs)
+	if *format == "json" {
+		type problem struct {
+			File    string `json:"file"`
+			Message string `json:"message"`
+			Warning bool   `json:"warning,omitempty"`
+		}
+		out := struct {
+			Folder    string    `json:"folder"`
+			Databases int       `json:"databases"`
+			Tables    int       `json:"tables"`
+			Problems  []problem `json:"problems"`
+		}{pos[0], len(f.Databases), tables, []problem{}}
+		for _, p := range problems {
+			out.Problems = append(out.Problems, problem{p.File, p.Msg, p.Warning})
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(out); err != nil {
+			fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+			return exitError
+		}
+	} else {
+		for _, p := range problems {
+			fmt.Fprintln(stdout, p)
+		}
+		fmt.Fprintf(stderr, "Checked %d tables in %d databases: %d errors, %d warnings.\n",
+			tables, len(f.Databases), errs, len(problems)-errs)
+	}
 	if errs > 0 || (*strict && len(problems) > 0) {
 		return exitFound
 	}
