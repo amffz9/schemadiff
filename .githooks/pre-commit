@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs the checks in docs/standards.md before every commit.
+# Enable once per clone: git config core.hooksPath .githooks
+#
+# The checks run on the working tree, so stage everything you changed before committing.
+
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+fail() {
+	echo "pre-commit: $1" >&2
+	exit 1
+}
+
+# Connection strings with a password in them. A line that has to look like one (a test
+# that checks a password is hidden, say) can carry the word notsecret.
+secret='(password|pwd)=[^[:space:];"'"'"'$<{]|://[^/[:space:]:@]+:[^/[:space:]@$<{][^/[:space:]@]*@'
+if git grep --cached -nIiE "$secret" | grep -v notsecret; then
+	fail "the lines above look like connection strings with a password"
+fi
+
+# Go checks start once the module exists.
+[ -f go.mod ] || exit 0
+command -v go >/dev/null 2>&1 || fail "go is not installed"
+
+unformatted=$(gofmt -l .)
+[ -z "$unformatted" ] || fail "run gofmt -w on: $unformatted"
+go mod tidy -diff >/dev/null || fail "go.mod or go.sum is not tidy: run go mod tidy"
+go vet ./... || fail "go vet found problems"
+go test ./... || fail "tests failed"
