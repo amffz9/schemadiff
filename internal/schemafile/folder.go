@@ -137,6 +137,9 @@ func ReadFolder(dir string) (Folder, []Problem, error) {
 		for _, msg := range checkTable(t) {
 			add(rel, false, "%s", msg)
 		}
+		for _, msg := range portability(t, f.Manifest.Engines) {
+			add(rel, true, "%s", msg)
+		}
 		return nil
 	})
 	if err != nil {

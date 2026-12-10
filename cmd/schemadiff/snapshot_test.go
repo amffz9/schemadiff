@@ -409,4 +409,25 @@ func TestCheckCommand(t *testing.T) {
 	if code := run([]string{"check", t.TempDir()}, &stdout, &stderr); code != exitError {
 		t.Errorf("check of a folder without a manifest: exit %d, want %d", code, exitError)
 	}
+
+	// A schema for two engines warns about a type one of them lacks; --strict makes that an error.
+	two := t.TempDir()
+	for name, content := range map[string]string{
+		"_schema.yaml":          "format: 1\nengines: [sqlserver, mysql]\n",
+		"Sales/dbo/Orders.yaml": "table: Orders\ncolumns:\n  id: int pk\n  total: sqlserver:money\n",
+	} {
+		path := filepath.Join(two, name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout.Reset()
+	if code := run([]string{"check", two}, &stdout, &stderr); code != exitOK ||
+		!strings.Contains(stdout.String(), "warning: column total: type sqlserver:money has no equivalent on mysql") {
+		t.Errorf("exit %d, output %q", code, stdout.String())
+	}
+	if code := run([]string{"check", two, "--strict"}, &stdout, &stderr); code != exitFound {
+		t.Errorf("--strict: exit %d, want %d", code, exitFound)
+	}
 }
