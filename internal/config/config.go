@@ -50,7 +50,7 @@ type ColumnIgnore struct {
 }
 
 // Engines lists the engines schemadiff supports.
-var Engines = []string{"sqlserver"}
+var Engines = []string{"mysql", "sqlserver"}
 
 // Load reads a project config. A missing file gives an empty config.
 func Load(path string) (Config, error) {

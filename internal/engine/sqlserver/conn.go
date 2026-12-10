@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/amffz9/schemadiff/internal/engine"
 
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
@@ -59,12 +60,7 @@ func describeEncryption(cfg msdsn.Config) string {
 }
 
 // Server describes the server and the login a connection uses.
-type Server struct {
-	Version    string
-	Edition    string
-	Login      string
-	Encryption string
-}
+type Server = engine.Server
 
 const serverQuery = `
 SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)),
@@ -82,13 +78,7 @@ func (c *Conn) Server(ctx context.Context) (Server, error) {
 }
 
 // Database is one database on the server and what the login can do in it.
-type Database struct {
-	Name string
-	// Access is true when the login can enter the database.
-	Access bool
-	// ViewDefinition is true when the login can see the structure of every object in it.
-	ViewDefinition bool
-}
+type Database = engine.Database
 
 const databasesQuery = `
 SELECT name,

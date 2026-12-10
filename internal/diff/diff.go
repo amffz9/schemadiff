@@ -380,7 +380,7 @@ var (
 	bracketed   = regexp.MustCompile(`\[([^\]]*)\]`)
 	numberParen = regexp.MustCompile(`\((-?[0-9.]+)\)`)
 	unicodeStr  = regexp.MustCompile(`(^|[^a-z0-9_])n'`)
-	nowCalls    = regexp.MustCompile(`^(getdate\(\)|sysdatetime\(\)|current_timestamp|now\(\))$`)
+	nowCalls    = regexp.MustCompile(`^(getdate\(\)|sysdatetime\(\)|current_timestamp(\([0-6]?\))?|now\([0-6]?\))$`)
 )
 
 // normExpr puts an expression in a form where two ways of writing the same thing are equal:
@@ -391,6 +391,12 @@ func normExpr(e string) string {
 	e = bracketed.ReplaceAllString(e, "$1")
 	e = unicodeStr.ReplaceAllString(e, "$1'")
 	e = spaces.ReplaceAllString(e, "")
+	for inner := stripOuter(e); inner != e; inner = stripOuter(e) {
+		e = inner
+	}
+	if nowCalls.MatchString(e) {
+		return "now"
+	}
 	for {
 		next := numberParen.ReplaceAllString(stripOuter(e), "$1")
 		if next == e {
@@ -399,8 +405,6 @@ func normExpr(e string) string {
 		e = next
 	}
 	switch {
-	case nowCalls.MatchString(e):
-		return "now"
 	case e == "true":
 		return "1"
 	case e == "false":

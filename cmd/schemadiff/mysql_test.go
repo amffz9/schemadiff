@@ -1,0 +1,86 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+)
+
+// TestMySQLCommands takes a snapshot of a MySQL database, checks it, compares it with the
+// database, then changes the database and compares again.
+func TestMySQLCommands(t *testing.T) {
+	dsn := os.Getenv("SCHEMADIFF_TEST_MYSQL")
+	if dsn == "" {
+		t.Skip("SCHEMADIFF_TEST_MYSQL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, s := range []string{
+		"DROP DATABASE IF EXISTS ShopTest",
+		"CREATE DATABASE ShopTest CHARACTER SET utf8mb4",
+		`CREATE TABLE ShopTest.Customers (id int AUTO_INCREMENT PRIMARY KEY, code varchar(20) NOT NULL UNIQUE,
+			name varchar(100) NOT NULL DEFAULT 'new', points int unsigned NOT NULL DEFAULT 0)`,
+		`CREATE TABLE ShopTest.Orders (id bigint AUTO_INCREMENT PRIMARY KEY, customer_id int NOT NULL,
+			status enum('new','paid') NOT NULL DEFAULT 'new', placed datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+			FOREIGN KEY (customer_id) REFERENCES Customers (id), CHECK (status <> 'void'))`,
+	} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			t.Fatalf("%v\n%s", err, s)
+		}
+	}
+	t.Cleanup(func() { db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS ShopTest") })
+
+	project := t.TempDir()
+	t.Chdir(project)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := "connections:\n  shop:\n    engine: mysql\n    dsn_env: SCHEMADIFF_TEST_MYSQL\n"
+	if err := os.WriteFile("schemadiff.yaml", []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	runOK := func(want int, args ...string) string {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(args, &stdout, &stderr); code != want {
+			t.Fatalf("%v: exit %d, want %d\n%s%s", args, code, want, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	if out := runOK(exitOK, "conntest", "shop"); !strings.Contains(out, "MySQL") || !strings.Contains(out, "ShopTest") {
+		t.Errorf("conntest:\n%s", out)
+	}
+	runOK(exitOK, "snapshot", "shop", "--out", "snap", "--db", "ShopTest")
+	orders, err := os.ReadFile(filepath.Join("snap", "ShopTest", "Orders.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"id: bigint pk identity", "-> Customers.id", "status: mysql:enum('new','paid') not null default 'new'", "default CURRENT_TIMESTAMP(3)"} {
+		if !strings.Contains(string(orders), want) {
+			t.Errorf("Orders.yaml lacks %q:\n%s", want, orders)
+		}
+	}
+	runOK(exitOK, "check", "snap")
+	runOK(exitOK, "diff", "snap", "shop")
+
+	if _, err := db.ExecContext(ctx, "ALTER TABLE ShopTest.Customers MODIFY name varchar(120) NOT NULL DEFAULT 'new'"); err != nil {
+		t.Fatal(err)
+	}
+	out := runOK(exitFound, "diff", "snap", "shop")
+	if want := "ShopTest.Customers: column name type: string(100) in snap, string(120) in shop"; !strings.Contains(out, want) {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+}

@@ -456,6 +456,9 @@ setup scripts stop hand-kept copies drifting.
    Done: `schemadiff sql`. Tests run its script in a new database and find no differences.
 4. **v0.4, MySQL.** The second engine and its type test, plus `CREATE` output for MySQL, which also
    gives conversion between engines.
+   Done: the reader and its type test, so `conntest`, `snapshot`, `diff` and `check` work on MySQL.
+   MySQL tables have no schema; their files sit at `<database>/<table>.yaml`. `CREATE` output for
+   MySQL is next.
 5. **v0.5, ALTER output.** `sql` for changed tables. Renames are marked with `was: old_name` on the
    column. Changes that need a table rebuild are printed as `-- manual:` comments, not attempted.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.

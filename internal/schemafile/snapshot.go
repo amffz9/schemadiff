@@ -96,7 +96,11 @@ func writeFiles(dir string, s Snapshot) error {
 	}
 	for _, db := range s.Databases {
 		for _, t := range db.Tables {
-			path := filepath.Join(dir, fileName(db.Name), fileName(t.Schema), fileName(t.Name)+".yaml")
+			// Engines without schemas, such as MySQL, put tables straight in the database's folder.
+			path := filepath.Join(dir, fileName(db.Name), fileName(t.Name)+".yaml")
+			if t.Schema != "" {
+				path = filepath.Join(dir, fileName(db.Name), fileName(t.Schema), fileName(t.Name)+".yaml")
+			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}

@@ -42,6 +42,8 @@ func TestNormExpr(t *testing.T) {
 		{"([status]<>N'paid')", "status <> 'paid'"},
 		{"((1))", "true"},
 		{"(GETDATE())", "getdate()"},
+		{"CURRENT_TIMESTAMP(3)", "now"},
+		{"now(6)", "now"},
 	}
 	for _, p := range same {
 		if normExpr(p[0]) != normExpr(p[1]) {

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/amffz9/schemadiff/internal/config"
+	"github.com/amffz9/schemadiff/internal/engine"
+	"github.com/amffz9/schemadiff/internal/engine/mysql"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 )
 
@@ -87,7 +89,7 @@ func connTest(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := printConnTest(ctx, dsn(target), stdout); err != nil {
+	if err := printConnTest(ctx, target, stdout); err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
@@ -118,11 +120,33 @@ func dsn(t config.Target) string {
 		return t.DSN
 	}
 	l := t.Login
+	if t.Engine == "mysql" {
+		return mysql.ConnectionString(l.Server, l.User, l.Password, l.Encrypt, l.TrustServerCertificate)
+	}
 	return sqlserver.ConnectionString(l.Server, l.User, l.Password, l.Encrypt, l.TrustServerCertificate)
 }
 
-func printConnTest(ctx context.Context, dsn string, w io.Writer) error {
-	c, err := sqlserver.Open(ctx, dsn)
+// openConn connects to a target with its engine's package.
+func openConn(ctx context.Context, t config.Target) (engine.Conn, error) {
+	if t.Engine == "mysql" {
+		c, err := mysql.Open(ctx, dsn(t))
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	c, err := sqlserver.Open(ctx, dsn(t))
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// productNames are the engines' names as people know them.
+var productNames = map[string]string{"mysql": "MySQL", "sqlserver": "SQL Server"}
+
+func printConnTest(ctx context.Context, target config.Target, w io.Writer) error {
+	c, err := openConn(ctx, target)
 	if err != nil {
 		return err
 	}
@@ -137,7 +161,7 @@ func printConnTest(ctx context.Context, dsn string, w io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(w, "Server:     SQL Server %s, %s\n", s.Version, s.Edition)
+	fmt.Fprintf(w, "Server:     %s %s, %s\n", productNames[target.Engine], s.Version, s.Edition)
 	fmt.Fprintf(w, "Login:      %s\n", s.Login)
 	fmt.Fprintf(w, "Encryption: %s\n\n", s.Encryption)
 

@@ -120,7 +120,10 @@ func TestLoadLoginsErrors(t *testing.T) {
 
 func TestResolve(t *testing.T) {
 	cfg := Config{Connections: map[string]Connection{"ci": {Engine: "sqlserver", DSNEnv: "SCHEMADIFF_TEST_CI_DSN"}}}
-	logins := map[string]Login{"dev": {Server: "localhost"}}
+	logins := map[string]Login{"dev": {Server: "localhost"}, "shop": {Engine: "mysql", Server: "localhost"}}
+	if tg, err := Resolve(cfg, logins, "logins.yaml", "shop"); err != nil || tg.Engine != "mysql" {
+		t.Errorf("shop: %+v, %v", tg, err)
+	}
 
 	if tg, err := Resolve(cfg, logins, "logins.yaml", "dev"); err != nil || tg.Login.Server != "localhost" || tg.Engine != "sqlserver" {
 		t.Errorf("dev: %+v, %v", tg, err)

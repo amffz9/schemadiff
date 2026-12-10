@@ -13,7 +13,6 @@ import (
 
 	"github.com/amffz9/schemadiff/internal/config"
 	"github.com/amffz9/schemadiff/internal/diff"
-	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 	"github.com/amffz9/schemadiff/internal/model"
 	"github.com/amffz9/schemadiff/internal/schemafile"
 )
@@ -204,7 +203,7 @@ func loadLive(ctx context.Context, name string, dbs []string) (*source, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := sqlserver.Open(ctx, dsn(target))
+	c, err := openConn(ctx, target)
 	if err != nil {
 		return nil, err
 	}

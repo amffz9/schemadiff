@@ -11,6 +11,9 @@ import (
 
 // Login is how one user signs in to one connection. It lives only in the user's logins file.
 type Login struct {
+	// Engine is used when the project config does not name the connection's engine; the
+	// default is sqlserver.
+	Engine   string `yaml:"engine"`
 	Server   string `yaml:"server"`
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
@@ -55,6 +58,9 @@ func LoadLogins(path string) (map[string]Login, error) {
 		if l.Server == "" {
 			return nil, fmt.Errorf("%s: login %s has no server", path, name)
 		}
+		if l.Engine != "" && !supported(l.Engine) {
+			return nil, fmt.Errorf("%s: login %s: unknown engine %q (supported: %v)", path, name, l.Engine, Engines)
+		}
 		switch l.Encrypt {
 		case "", "true", "false", "strict":
 		default:
@@ -75,8 +81,8 @@ type Target struct {
 }
 
 // Resolve finds how to connect to a named connection: the environment variable the project
-// config names, or else the user's login for that name. A connection that only the logins file
-// knows uses SQL Server, the one engine so far.
+// config names, or else the user's login for that name. The engine is the project config's, else
+// the login's, else SQL Server.
 func Resolve(cfg Config, logins map[string]Login, loginsPath, name string) (Target, error) {
 	t := Target{Name: name, Engine: "sqlserver"}
 	conn, inConfig := cfg.Connections[name]
@@ -95,5 +101,8 @@ func Resolve(cfg Config, logins map[string]Login, loginsPath, name string) (Targ
 		return t, fmt.Errorf("no login for connection %s: add one to %s", name, loginsPath)
 	}
 	t.Login = login
+	if !(inConfig && conn.Engine != "") && login.Engine != "" {
+		t.Engine = login.Engine
+	}
 	return t, nil
 }

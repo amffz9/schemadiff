@@ -41,7 +41,7 @@ func snapshot(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	c, err := sqlserver.Open(ctx, dsn(target))
+	c, err := openConn(ctx, target)
 	if err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
