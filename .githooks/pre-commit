@@ -26,5 +26,8 @@ command -v go >/dev/null 2>&1 || fail "go is not installed"
 unformatted=$(gofmt -l .)
 [ -z "$unformatted" ] || fail "run gofmt -w on: $unformatted"
 go mod tidy -diff >/dev/null || fail "go.mod or go.sum is not tidy: run go mod tidy"
+
+# go vet fails when there are no packages yet.
+[ -n "$(go list ./... 2>/dev/null)" ] || exit 0
 go vet ./... || fail "go vet found problems"
 go test ./... || fail "tests failed"

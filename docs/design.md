@@ -326,6 +326,10 @@ Decided:
   checks are built only for engines actually in use.
 - **A project's YAML lives in its own folder** beside any SQL files. It replaces hand-kept SQL one
   database at a time, once `CREATE` output exists, and the two are never both edited by hand.
+- **YAML library: `go.yaml.in/yaml/v4`.** It is the YAML organization's maintained successor to
+  `gopkg.in/yaml.v3`, stable since November 2026, with no dependencies of its own. It rejects unknown
+  and duplicate keys and names the line, and its `Node` type keeps keys in file order. Apache-2.0,
+  with MIT for the parts ported from libyaml; both allow an MIT release.
 
 Open:
 
@@ -333,7 +337,6 @@ Open:
 - [ ] Windows authentication on Linux and macOS: NTLM only, or Kerberos too? The connection test
       decides.
 - [ ] Does `REFERENCES` give MySQL a structure-only login? Test it on a dev server.
-- [ ] Which Go YAML library: check that it is still maintained and can report unknown keys.
 
 ## Later idea: switching the database with the git branch
 
