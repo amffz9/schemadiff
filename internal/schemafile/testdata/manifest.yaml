@@ -1,0 +1,7 @@
+format: 1
+engines: [sqlserver]
+snapshot:
+  connection: dev
+  engine: sqlserver
+  server_version: 17.0.1000.1
+  taken: '2026-12-10T18:00:00Z'

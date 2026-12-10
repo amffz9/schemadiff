@@ -1,0 +1,21 @@
+table: Orders
+columns:
+  region: sqlserver:char(2) not null
+  number: int not null
+  customer_id: int -> dbo.Customers.id
+  status: string(20) not null
+  total: decimal(19,4) not null
+  total_with_tax:
+    type: decimal(22,5)
+    computed: '[total]*(1.2)'
+    persisted: true
+primary_key: {name: PK_Orders, columns: [region, number], clustered: false}
+foreign_keys:
+  - {name: FK_Orders_Region, columns: [region, customer_id], references: 'dbo.Customers(region, id)', on_delete: cascade, on_update: cascade}
+checks:
+  - {name: CK_Orders_status, column: status, check: "[status]=N'paid' OR [status]=N'new'", disabled: true}
+indexes:
+  - CX_Orders: number clustered
+  - IX_Orders_status: status desc, number include (customer_id, total) where [status]<>N'paid'
+unsupported:
+  - nonclustered columnstore index CS_Orders

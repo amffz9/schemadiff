@@ -1,0 +1,7 @@
+table: Inventory
+columns:
+  id: int pk identity
+  sku: string(40) not null unique
+  customer_id: int -> Customers.id
+  count: int not null default (0)
+  note: "string(max) 8bit default 'a: b # c'"

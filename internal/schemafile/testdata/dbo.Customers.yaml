@@ -1,0 +1,16 @@
+table: Customers
+columns:
+  id: int identity(1000,5) not null
+  region: sqlserver:char(2) not null
+  code:
+    type: string(20)
+    nullable: false
+    collation: Latin1_General_CS_AS
+    check: "[code]<>N''"
+  name: string(100) not null default N'new'
+  created: datetime(7) not null default sysdatetime()
+primary_key: {name: PK_Customers, columns: [id]}
+uniques:
+  - {name: UQ_Customers_code, columns: [region, code]}
+indexes:
+  - UX_Customers_region_id: region, id unique

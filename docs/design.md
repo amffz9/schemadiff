@@ -269,6 +269,74 @@ database reports them.
 | `vector(n)` | `sqlserver:vector(n)` |
 | An alias type, such as `dbo.Email` | its base type, with the alias listed as unsupported |
 
+### Snapshot details
+
+A snapshot writes everything the reader models and stays in the compact form wherever that loses
+nothing. Two tables read from the test server:
+
+```yaml
+# Sales/dbo/Customers.yaml
+table: Customers
+columns:
+  id: int identity(1000,5) not null
+  region: sqlserver:char(2) not null
+  code:
+    type: string(20)
+    nullable: false
+    collation: Latin1_General_CS_AS
+    check: "[code]<>N''"
+  name: string(100) not null default N'new'
+  created: datetime(7) not null default sysdatetime()
+primary_key: {name: PK_Customers, columns: [id]}
+uniques:
+  - {name: UQ_Customers_code, columns: [region, code]}
+indexes:
+  - UX_Customers_region_id: region, id unique
+```
+
+```yaml
+# Sales/sales/Orders.yaml
+table: Orders
+columns:
+  region: sqlserver:char(2) not null
+  number: int not null
+  customer_id: int -> dbo.Customers.id
+  status: string(20) not null
+  total: decimal(19,4) not null
+  total_with_tax:
+    type: decimal(22,5)
+    computed: '[total]*(1.2)'
+    persisted: true
+primary_key: {name: PK_Orders, columns: [region, number], clustered: false}
+foreign_keys:
+  - {name: FK_Orders_Region, columns: [region, customer_id], references: 'dbo.Customers(region, id)', on_delete: cascade, on_update: cascade}
+checks:
+  - {name: CK_Orders_status, column: status, check: "[status]=N'paid' OR [status]=N'new'", disabled: true}
+indexes:
+  - CX_Orders: number clustered
+  - IX_Orders_status: status desc, number include (customer_id, total) where [status]<>N'paid'
+unsupported:
+  - nonclustered columnstore index CS_Orders
+```
+
+| Topic | How a snapshot writes it |
+| --- | --- |
+| Sizes | Always written: `time(7)`, `decimal(18,0)`. A bare type in a written schema still matches any size. |
+| Names | User-given names of keys, indexes and constraints are written; generated names are left out. `diff --ignore-names` compares keys, indexes and constraints by their definition alone. |
+| Default names | Never written or compared; `ALTER` output reads them from the live database. |
+| Primary key | `pk` on the column when the key is one clustered column with a generated name; otherwise a `primary_key:` line, with `clustered: false` when it is nonclustered. |
+| Unique constraints | `unique` on the column when the constraint is one nonclustered column with a generated name; otherwise a `uniques:` list. |
+| Foreign keys | `-> schema.Table.column` on the column when the key is one column with a generated name, no actions, and enabled; otherwise a `foreign_keys:` list. The schema is left out when it is the table's own. |
+| Checks | `check:` in the column's long form when the check belongs to one column, has a generated name and is enabled; otherwise a `checks:` list. SQL Server ties a check to its column whenever it mentions only that column. |
+| Indexes | A list. Each item is a line, or `name: line` when the index has a name, which on SQL Server is always. |
+| Identity | `identity` for seed 1 and step 1, otherwise `identity(seed,step)`. |
+| Collation | A `collate <name>` word, or `collation:` in the long form, only when it differs from the database default. |
+| Computed columns | The long form, with `computed:` and `persisted: true`. |
+| Expressions | As the engine stores them, minus one outer pair of brackets. |
+| Unsupported | An `unsupported:` list in the table's file, so `check` and `diff` can warn about it. |
+| Replacing | A snapshot folder is replaced whole, so a dropped table leaves no file behind. A folder that holds anything but a snapshot is refused. |
+| File names | Characters that are not safe in a file name on every system are written as `%XX`. |
+
 ## Engines
 
 Each database type is one Go package behind one interface. The diff and the output never know which
