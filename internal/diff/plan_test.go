@@ -139,3 +139,26 @@ func TestPlanCheckDependsOnWholeNames(t *testing.T) {
 		t.Errorf("alter = %+v; want qty only, as the check names max_qty", p.AlterColumns)
 	}
 }
+
+func TestPlanSetsDefaults(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{
+		{Name: "a", Type: "int", Default: "((0))"},
+		{Name: "b", Type: "string(10)", Default: "(N'x')"},
+		{Name: "c", Type: "int"},
+	}}
+	desired := model.Table{Name: "T", Columns: []model.Column{
+		{Name: "a", Type: "int", Default: "0"},
+		{Name: "b", Type: "string"},
+		{Name: "c", Type: "int", Default: "5"},
+	}}
+	p := Plan(desired, current, Options{})
+	if len(p.Manual) != 0 || len(p.SetDefaults) != 2 {
+		t.Fatalf("plan = %+v", p)
+	}
+	if b := p.SetDefaults[0]; b.Name != "b" || b.Default != "" || b.Type != "string(10)" {
+		t.Errorf("b = %+v; want the current column with no default", b)
+	}
+	if c := p.SetDefaults[1]; c.Name != "c" || c.Default != "5" {
+		t.Errorf("c = %+v", c)
+	}
+}

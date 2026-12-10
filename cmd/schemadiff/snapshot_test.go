@@ -270,6 +270,34 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff after adding constraints: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	// A default is added, then changed: the script drops the old one by the name SQL Server gave it.
+	for i, def := range []string{"N''none''", "N''n/a''"} {
+		if i > 0 {
+			if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'DECLARE @n sysname = (SELECT name FROM sys.default_constraints "+
+				"WHERE parent_object_id = OBJECT_ID(''sales.Orders'')); EXEC(''ALTER TABLE sales.Orders DROP CONSTRAINT '' + @n)'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ADD DEFAULT "+def+" FOR memo'"); err != nil {
+			t.Fatal(err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
+		script := stdout.String()
+		if !strings.Contains(script, "ADD DEFAULT") || strings.Contains(script, "manual") {
+			t.Fatalf("default script:\n%s%s", script, stderr.String())
+		}
+		if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", script); err != nil {
+			t.Fatalf("running the script: %v\n%s", err, script)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+			t.Errorf("diff after setting a default: exit %d\n%s%s", code, stdout.String(), stderr.String())
+		}
+	}
+
 	if *update {
 		os.RemoveAll(golden)
 	}

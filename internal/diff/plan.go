@@ -25,6 +25,9 @@ type TablePlan struct {
 	// rather than changes data when rows break it.
 	AddUniques []model.Key
 	AddChecks  []model.Check
+	// SetDefaults are columns whose default is to change: each holds the current column with
+	// the desired default, empty to drop it. Changing a default changes no data.
+	SetDefaults []model.Column
 	// Manual lists every other difference. Nothing that drops or changes data is ever planned.
 	Manual []Difference
 }
@@ -43,6 +46,20 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 		}
 	}
 	widened := map[string]bool{}
+	currentCols := map[string]model.Column{}
+	for _, c := range current.Columns {
+		currentCols[c.Name] = c
+	}
+	for _, d := range desired.Columns {
+		c, ok := currentCols[d.Name]
+		if !ok || normExpr(c.Default) == normExpr(d.Default) || c.Identity != nil || d.Identity != nil ||
+			c.Computed != "" || d.Computed != "" {
+			continue
+		}
+		c.Default = d.Default
+		p.SetDefaults = append(p.SetDefaults, c)
+		widened["column "+d.Name+" default"] = true
+	}
 	for _, c := range safeChanges(desired, current) {
 		p.AlterColumns = append(p.AlterColumns, c)
 		widened["column "+c.Name+" type"] = true

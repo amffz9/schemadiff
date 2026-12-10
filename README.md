@@ -55,7 +55,7 @@ can act on it. Useful options:
 - `--extras` to list the tables a written schema does not declare.
 
 `sql SOURCE TARGET` prints SQL that brings TARGET in line with SOURCE; nothing runs it. It creates
-missing tables, adds missing columns, indexes, foreign keys, unique constraints and checks, renames a column a written schema marks with
+missing tables, adds missing columns, indexes, foreign keys, unique constraints and checks, sets defaults, renames a column a written schema marks with
 `was: old_name`, and widens a column (a longer string, a bigger number, allowing nulls) when nothing
 depends on it. Everything else, including anything that drops or narrows, is left as a
 `-- manual:` line for a person to handle. It writes for SQL Server or MySQL.

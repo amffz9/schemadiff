@@ -257,6 +257,26 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		}
 		fmt.Fprintf(&b, "ALTER TABLE %s MODIFY COLUMN %s;\n", quote(t.Name), line)
 	}
+	for _, c := range p.SetDefaults {
+		if c.Default == "" {
+			fmt.Fprintf(&b, "ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;\n", quote(t.Name), quote(c.Name))
+			continue
+		}
+		typ, _ := sqlType(c.Type)
+		def := defaultSQL(c.Default, typ)
+		if strings.HasPrefix(def, "CURRENT_TIMESTAMP") {
+			// SET DEFAULT does not take the current time; restate the column, as it is now, with
+			// the new default.
+			line, err := columnSQL(c)
+			if err != nil {
+				fmt.Fprintf(&b, "-- manual: %s: set the default of %s: %v\n", tableLabel(t), c.Name, err)
+				continue
+			}
+			fmt.Fprintf(&b, "ALTER TABLE %s MODIFY COLUMN %s;\n", quote(t.Name), line)
+			continue
+		}
+		fmt.Fprintf(&b, "ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;\n", quote(t.Name), quote(c.Name), def)
+	}
 	for _, ix := range addIndexes {
 		if ix.Filter != "" {
 			fmt.Fprintf(&b, "-- manual: %s: index %s has a filter, which MySQL does not have\n", tableLabel(t), ix.Name)

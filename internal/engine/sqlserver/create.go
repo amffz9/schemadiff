@@ -300,6 +300,20 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		}
 		fmt.Fprintf(&b, "ALTER TABLE %s ALTER COLUMN %s;\n", qualified(t), line)
 	}
+	for _, c := range p.SetDefaults {
+		// A default is a constraint whose name the database usually made up and a snapshot does
+		// not keep, so the script looks it up when it runs.
+		lookup := "DECLARE @n sysname = (SELECT d.name FROM sys.default_constraints d " +
+			"JOIN sys.columns c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id " +
+			"WHERE d.parent_object_id = OBJECT_ID(N'" + sqlString(qualified(t)) + "') AND c.name = N'" + sqlString(c.Name) + "'); " +
+			"DECLARE @drop nvarchar(max) = N'ALTER TABLE " + sqlString(qualified(t)) + " DROP CONSTRAINT ' + QUOTENAME(@n); " +
+			"IF @n IS NOT NULL EXEC(@drop);"
+		fmt.Fprintf(&b, "EXEC(N'%s');\n", sqlString(lookup))
+		if c.Default != "" {
+			typ, _ := sqlType(c.Type)
+			fmt.Fprintf(&b, "ALTER TABLE %s ADD DEFAULT (%s) FOR %s;\n", qualified(t), defaultSQL(c.Default, typ), quoteName(c.Name))
+		}
+	}
 	for _, ix := range addIndexes {
 		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
 	}
@@ -334,4 +348,9 @@ func fkSQL(t model.Table, fk model.ForeignKey) string {
 		stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
 	}
 	return stmt
+}
+
+// sqlString escapes text for a SQL string literal.
+func sqlString(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
 }

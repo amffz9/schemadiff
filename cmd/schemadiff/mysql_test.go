@@ -159,4 +159,55 @@ func TestMySQLCommands(t *testing.T) {
 		}
 	}
 	runOK(exitOK, "diff", "schema", "shop")
+
+	// Defaults change in place: a new literal, then a current-time default dropped and restored.
+	// Each round rewrites a schema file, runs the generated statements and expects a match.
+	snapOrders, err := os.ReadFile(filepath.Join("snap", "ShopTest", "Orders.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	customers, err := os.ReadFile(filepath.Join("schema", "ShopTest", "Customers.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, round := range []struct{ file, from, to, want string }{
+		{"Customers.yaml", "points: mysql:int unsigned not null default 0", "points: mysql:int unsigned not null default 5",
+			"ALTER COLUMN `points` SET DEFAULT 5"},
+		{"Orders.yaml", "placed: datetime(3) not null default CURRENT_TIMESTAMP(3)", "placed: datetime(3) not null",
+			"ALTER COLUMN `placed` DROP DEFAULT"},
+		{"Orders.yaml", "placed: datetime(3) not null default CURRENT_TIMESTAMP(3)", "placed: datetime(3) not null default now",
+			"MODIFY COLUMN `placed` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)"},
+	} {
+		base := customers
+		if round.file == "Orders.yaml" {
+			base = snapOrders
+		}
+		if !strings.Contains(string(base), round.from) {
+			t.Fatalf("%s lacks %q:\n%s", round.file, round.from, base)
+		}
+		content := strings.Replace(string(base), round.from, round.to, 1)
+		if err := os.WriteFile(filepath.Join("schema", "ShopTest", round.file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		script := runOK(exitOK, "sql", "schema", "shop")
+		if !strings.Contains(script, round.want) || strings.Contains(script, "manual") {
+			t.Fatalf("want only %q in:\n%s", round.want, script)
+		}
+		for _, stmt := range strings.Split(script, ";\n") {
+			var lines []string
+			for _, line := range strings.Split(stmt, "\n") {
+				if !strings.HasPrefix(line, "--") {
+					lines = append(lines, line)
+				}
+			}
+			if stmt = strings.TrimSpace(strings.Join(lines, "\n")); stmt != "" {
+				if _, err := conn.ExecContext(ctx, stmt); err != nil {
+					t.Fatalf("%v\n%s", err, stmt)
+				}
+			}
+		}
+		if out := runOK(exitOK, "diff", "schema", "shop"); out != "" {
+			t.Errorf("after %q:\n%s", round.want, out)
+		}
+	}
 }
