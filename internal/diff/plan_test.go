@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/amffz9/schemadiff/internal/model"
@@ -22,12 +23,15 @@ func TestPlan(t *testing.T) {
 	if len(p.AddIndexes) != 1 || p.AddIndexes[0].Name != "IX_total" {
 		t.Errorf("add indexes = %+v", p.AddIndexes)
 	}
-	// The changed type, the dropped column and the dropped index are left for a person.
+	if len(p.AlterColumns) != 1 || p.AlterColumns[0].Name != "total" {
+		t.Errorf("alter columns = %+v; want total, which only widens", p.AlterColumns)
+	}
+	// The dropped column and the dropped index are left for a person.
 	var manual []string
 	for _, d := range p.Manual {
 		manual = append(manual, d.What)
 	}
-	want := map[string]bool{"column total type": true, "column old": true, "index IX_gone": true}
+	want := map[string]bool{"column old": true, "index IX_gone": true}
 	if len(manual) != len(want) {
 		t.Fatalf("manual = %v", manual)
 	}
@@ -60,5 +64,43 @@ func TestPlanRename(t *testing.T) {
 	// Once renamed, was no longer applies.
 	if p := Plan(desired, renameColumn(current, "placed", "placed_on"), Options{}); len(p.Renames) != 0 {
 		t.Errorf("renamed twice: %v", p.Renames)
+	}
+}
+
+func TestPlanWidens(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{
+		{Name: "id", Type: "int"},
+		{Name: "note", Type: "string(50)"},
+		{Name: "total", Type: "decimal(10,2)", Nullable: true},
+		{Name: "code", Type: "string(20)"},
+		{Name: "qty", Type: "int"},
+		{Name: "small", Type: "string(50)"},
+	},
+		Indexes: []model.Index{{Name: "IX_code", Columns: []model.IndexColumn{{Name: "code"}}}},
+	}
+	desired := model.Table{Name: "T", Columns: []model.Column{
+		{Name: "id", Type: "int"},
+		{Name: "note", Type: "string(max)", Nullable: true},    // wider and nullable: safe
+		{Name: "total", Type: "decimal(19,4)", Nullable: true}, // wider: safe
+		{Name: "code", Type: "string(40)"},                     // indexed: manual
+		{Name: "qty", Type: "bigint"},                          // wider: safe
+		{Name: "small", Type: "string(30)"},                    // narrower: manual
+	},
+		Indexes: []model.Index{{Name: "IX_code", Columns: []model.IndexColumn{{Name: "code"}}}},
+	}
+	p := Plan(desired, current, Options{})
+	var altered []string
+	for _, c := range p.AlterColumns {
+		altered = append(altered, c.Name)
+	}
+	if got := strings.Join(altered, ","); got != "note,total,qty" {
+		t.Errorf("altered = %s, want note,total,qty", got)
+	}
+	var manual []string
+	for _, d := range p.Manual {
+		manual = append(manual, d.What)
+	}
+	if got := strings.Join(manual, ","); got != "column code type,column small type" {
+		t.Errorf("manual = %s", got)
 	}
 }

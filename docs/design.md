@@ -469,8 +469,10 @@ setup scripts stop hand-kept copies drifting.
    Started: for tables both sides have, `sql` writes `ADD` for new columns and `CREATE INDEX` for new
    indexes, and every other difference is a `-- manual:` line. Nothing it writes drops or changes
    data. A column written in the long form with `was: old_name` is renamed (`sp_rename` on SQL
-   Server, `RENAME COLUMN` on MySQL) before anything else is compared. Type and nullability changes
-   are next.
+   Server, `RENAME COLUMN` on MySQL) before anything else is compared. A column whose type only
+   widens (a longer string, a bigger decimal, `int` to `bigint`) or that starts allowing nulls is
+   changed in place, when no key, index, check or default depends on it; any other change to a
+   column stays a `-- manual:` line.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git

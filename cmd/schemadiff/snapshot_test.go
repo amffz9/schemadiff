@@ -200,8 +200,10 @@ func TestSnapshotCommand(t *testing.T) {
 	}
 
 	// The ALTER script for the copy, run there, brings it in line with the changed database.
-	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'CREATE INDEX IX_Orders_note ON sales.Orders (note)'"); err != nil {
-		t.Fatal(err)
+	for _, stmt := range []string{"CREATE INDEX IX_Orders_note ON sales.Orders (note)", "ALTER TABLE sales.Orders ADD memo nvarchar(20) NULL"} {
+		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -220,6 +222,26 @@ func TestSnapshotCommand(t *testing.T) {
 	stderr.Reset()
 	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
 		t.Errorf("diff after the ALTER script: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
+	// A wider column is changed in place.
+	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ALTER COLUMN memo nvarchar(80) NULL'"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
+	widen := stdout.String()
+	if want := "ALTER TABLE [sales].[Orders] ALTER COLUMN [memo] nvarchar(80) NULL;"; !strings.Contains(widen, want) || strings.Contains(widen, "manual") {
+		t.Fatalf("want only %q in:\n%s%s", want, widen, stderr.String())
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", widen); err != nil {
+		t.Fatalf("running the script: %v\n%s", err, widen)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff after widening: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
 	if *update {

@@ -1,6 +1,11 @@
 package diff
 
-import "github.com/amffz9/schemadiff/internal/model"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/amffz9/schemadiff/internal/model"
+)
 
 // TablePlan is what it takes to bring a table that exists from current to desired: the steps
 // that are safe to write as SQL, and the differences left for a person.
@@ -8,7 +13,10 @@ type TablePlan struct {
 	// Renames are [old, new] column names, from the columns a written schema marks with was.
 	Renames    [][2]string
 	AddColumns []model.Column
-	AddIndexes []model.Index
+	// AlterColumns are columns to change in place: only a wider type or allowing nulls, on a
+	// column nothing else depends on, so no data can be lost.
+	AlterColumns []model.Column
+	AddIndexes   []model.Index
 	// Manual lists every other difference. Nothing that drops or changes data is ever planned.
 	Manual []Difference
 }
@@ -26,6 +34,12 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 			current = renameColumn(current, c.Was, c.Name)
 		}
 	}
+	widened := map[string]bool{}
+	for _, c := range safeChanges(desired, current) {
+		p.AlterColumns = append(p.AlterColumns, c)
+		widened["column "+c.Name+" type"] = true
+		widened["column "+c.Name+" nullable"] = true
+	}
 	cols := map[string]model.Column{}
 	for _, c := range desired.Columns {
 		cols["column "+c.Name] = c
@@ -38,7 +52,7 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	}
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
-		if d.Note {
+		if d.Note || widened[d.What] {
 			continue
 		}
 		if d.A != "" && d.B == "" {
@@ -104,4 +118,113 @@ func renameColumn(t model.Table, from, to string) model.Table {
 		}
 	}
 	return t
+}
+
+// safeChanges lists the desired columns whose only differences from current are a wider type or
+// allowing nulls, and that no key, index, check or default depends on.
+func safeChanges(desired, current model.Table) []model.Column {
+	used := usedColumns(current)
+	have := map[string]model.Column{}
+	for _, c := range current.Columns {
+		have[c.Name] = c
+	}
+	var out []model.Column
+	for _, d := range desired.Columns {
+		c, ok := have[d.Name]
+		if !ok || used[d.Name] || c.Default != "" || d.Default != "" || c.Identity != nil || d.Identity != nil ||
+			c.Computed != "" || d.Computed != "" || c.Collation != d.Collation {
+			continue
+		}
+		typeOK := sameType(d.Type, c.Type) || wider(d.Type, c.Type)
+		nullOK := d.Nullable == c.Nullable || d.Nullable
+		changed := !sameType(d.Type, c.Type) || d.Nullable != c.Nullable
+		if typeOK && nullOK && changed {
+			if !sameType(d.Type, c.Type) || hasSize(d.Type) {
+				out = append(out, d)
+			} else {
+				// A bare type keeps the column's own size.
+				d.Type = c.Type
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+func hasSize(t string) bool {
+	m := sizeRE.FindStringSubmatch(t)
+	return m != nil && m[2] != ""
+}
+
+// usedColumns are the columns a key, index, foreign key or check of the table names.
+func usedColumns(t model.Table) map[string]bool {
+	used := map[string]bool{}
+	mark := func(names []string) {
+		for _, n := range names {
+			used[n] = true
+		}
+	}
+	if t.PrimaryKey != nil {
+		mark(t.PrimaryKey.Columns)
+	}
+	for _, u := range t.Uniques {
+		mark(u.Columns)
+	}
+	for _, fk := range t.ForeignKeys {
+		mark(fk.Columns)
+	}
+	for _, ix := range t.Indexes {
+		for _, c := range ix.Columns {
+			used[c.Name] = true
+		}
+		mark(ix.Include)
+	}
+	for _, ck := range t.Checks {
+		used[ck.Column] = true
+		for _, c := range t.Columns {
+			if strings.Contains(normExpr(ck.Expression), strings.ToLower(c.Name)) {
+				used[c.Name] = true
+			}
+		}
+	}
+	return used
+}
+
+// widerInts orders the integer types by size.
+var widerInts = map[string]int{"sqlserver:tinyint": 1, "mysql:tinyint": 1, "smallint": 2, "mysql:mediumint": 3, "int": 4, "bigint": 8}
+
+// wider reports whether type a holds every value type b holds, and more.
+func wider(a, b string) bool {
+	if wa, wb := widerInts[a], widerInts[b]; wa > 0 && wb > 0 {
+		return wa > wb
+	}
+	ma, mb := sizeRE.FindStringSubmatch(a), sizeRE.FindStringSubmatch(b)
+	if ma == nil || mb == nil || ma[1] != mb[1] || ma[4] != mb[4] || ma[2] == "" || mb[2] == "" {
+		return false
+	}
+	switch ma[1] {
+	case "string", "binary", "sqlserver:varchar", "sqlserver:nchar", "mysql:char":
+		if ma[3] == "max" {
+			return mb[3] != "max"
+		}
+		na, ea := strconv.Atoi(ma[3])
+		nb, eb := strconv.Atoi(mb[3])
+		return ea == nil && eb == nil && na > nb
+	case "decimal":
+		pa, sa, okA := precisionScale(ma[3])
+		pb, sb, okB := precisionScale(mb[3])
+		return okA && okB && sa >= sb && pa-sa >= pb-sb && (pa != pb || sa != sb)
+	}
+	return false
+}
+
+func precisionScale(s string) (int, int, bool) {
+	p, sc, _ := strings.Cut(s, ",")
+	pi, err1 := strconv.Atoi(strings.TrimSpace(p))
+	si := 0
+	var err2 error
+	if sc != "" {
+		si, err2 = strconv.Atoi(strings.TrimSpace(sc))
+	}
+	return pi, si, err1 == nil && err2 == nil
 }

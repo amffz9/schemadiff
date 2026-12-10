@@ -283,7 +283,7 @@ func indexSQL(t model.Table, ix model.Index, name string) string {
 // AlterScript writes the steps that bring an existing table in line: renames, ADD for new
 // columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left
 // to a person.
-func AlterScript(t model.Table, renames [][2]string, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
 	for _, r := range renames {
@@ -301,6 +301,14 @@ func AlterScript(t model.Table, renames [][2]string, addColumns []model.Column, 
 			warnings = append(warnings, fmt.Sprintf("%s: column %s is not null without a default, so adding it fails if the table has rows", qualified(t), c.Name))
 		}
 		fmt.Fprintf(&b, "ALTER TABLE %s ADD %s;\n", qualified(t), line)
+	}
+	for _, c := range alterColumns {
+		line, err := columnSQL(c)
+		if err != nil {
+			fmt.Fprintf(&b, "-- manual: %s: change column %s: %v\n", qualified(t), c.Name, err)
+			continue
+		}
+		fmt.Fprintf(&b, "ALTER TABLE %s ALTER COLUMN %s;\n", qualified(t), line)
 	}
 	for _, ix := range addIndexes {
 		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
