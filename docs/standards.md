@@ -79,7 +79,11 @@ internal/...          one package per part of the design: config, YAML format, d
 
 - Use the standard `testing` package with table-driven tests. No assertion library.
 - Unit tests need no database. Tests that need one read their connection string from an environment
-  variable (`SCHEMADIFF_TEST_SQLSERVER`, `SCHEMADIFF_TEST_MYSQL`) and skip when it is not set.
+  variable (`SCHEMADIFF_TEST_SQLSERVER`, `SCHEMADIFF_TEST_MYSQL`) and skip when it is not set, so
+  the pre-commit hook runs only the unit tests.
+- `scripts/testdb up` starts the test SQL Server in Docker (`compose.yaml`), and
+  `scripts/testdb run go test ./...` runs every test against it. Its password lives outside the
+  repository, in `~/.config/schemadiff/testdb`.
 - Snapshot and report output is checked against golden files in `testdata/`. Run
   `go test ./... -update` to rewrite them, and review the diff before committing.
 - Each engine has a type test against a real instance, written before the diff code that relies on

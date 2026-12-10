@@ -10,4 +10,4 @@ schemadiff reads any two sources into one model and reports what differs:
 
 It only ever reads the system catalog, needs a structure-only login, and never changes a database.
 
-**Status:** design stage, no code yet. See [docs/design.md](docs/design.md).
+**Status:** early development; only a connection test so far. See [docs/design.md](docs/design.md).

@@ -1,0 +1,50 @@
+#!/bin/sh
+# The SQL Server container that the database tests use.
+#
+#   scripts/testdb up         start it (makes a password the first time)
+#   scripts/testdb down       stop it and remove it with its databases
+#   scripts/testdb run CMD    run CMD with SCHEMADIFF_TEST_SQLSERVER set,
+#                             for example: scripts/testdb run go test ./...
+#
+# The password and connection string live in ~/.config/schemadiff/testdb,
+# outside the repository, and are never printed.
+
+set -e
+cd "$(dirname "$0")/.."
+
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/schemadiff"
+secrets="$conf/testdb"
+port=1435
+
+load() {
+	if [ ! -f "$secrets" ]; then
+		mkdir -p "$conf"
+		umask 077
+		pw="Sd-$(openssl rand -hex 16)"
+		dsn="sqlserver://sa:$pw@localhost:$port?encrypt=true&trustservercertificate=true"
+		printf "SCHEMADIFF_TEST_SA_PASSWORD='%s'\nSCHEMADIFF_TEST_SQLSERVER='%s'\n" "$pw" "$dsn" >"$secrets"
+	fi
+	set -a
+	. "$secrets"
+	set +a
+}
+
+case "$1" in
+up)
+	load
+	docker compose up -d --wait
+	;;
+down)
+	load
+	docker compose down
+	;;
+run)
+	shift
+	load
+	exec "$@"
+	;;
+*)
+	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+	exit 2
+	;;
+esac

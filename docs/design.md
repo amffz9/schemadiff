@@ -298,7 +298,8 @@ Each version is useful on its own. Generating `CREATE` comes before MySQL, becau
 setup scripts stop hand-kept copies drifting.
 
 0. **Connection test, about an hour.** Connect to each real server with the real login and run one
-   catalog query. It settles authentication and TLS before any design depends on them.
+   catalog query. It settles authentication and TLS before any design depends on them. Done on the
+   test server as `schemadiff conntest`; the runs on the real servers are next.
 1. **v0.1, SQL Server snapshot.** `snapshot` in the final format, written the same way every time,
    plus the SQL Server type test. Two snapshot folders can already be compared with `git diff`.
 2. **v0.2, diff and written schema.** `diff` between any two sources, `check`, scope, ignore patterns
@@ -348,3 +349,25 @@ A dev-only way to give each git branch its own table structure.
 - **Simpler first try:** one dev database per branch. A post-checkout hook clones or picks the
   branch's database and points the app config at it, with no proxy in between.
 - schemadiff helps either way: it shows what differs between two branches' databases.
+
+## Later idea: an MCP server
+
+`schemadiff mcp` runs the same executable as an MCP server, so an AI agent can read database
+structure without a shell or SQL access. It comes after v0.2, once `diff` exists, as a thin layer
+over the same packages.
+
+| Tool | What it returns |
+| --- | --- |
+| `list_tables` | The tables in a source, within the scope |
+| `describe` | One table's columns, keys and indexes, in the YAML format |
+| `diff` | The differences between two sources, as `diff --format json` gives them |
+| `check` | The problems in a schema folder |
+| `sql` | The SQL that `sql` prints; nothing runs it |
+
+- Every tool only reads. None changes a database or writes a file.
+- Only connections marked `mcp: true` in `schemadiff.yaml` are offered, so an agent can be kept to
+  dev while the same config names production.
+- Tools take a connection name, never a connection string; those still come only from environment
+  variables.
+- It uses the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`), checked for upkeep
+  when the work starts.
