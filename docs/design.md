@@ -362,6 +362,7 @@ unsupported:
 | Unsupported | An `unsupported:` list in the table's file, so `check` and `diff` can warn about it. |
 | Replacing | A snapshot folder is replaced whole, so a dropped table leaves no file behind. A folder that holds anything but a snapshot is refused. |
 | File names | Characters that are not safe in a file name on every system are written as `%XX`. |
+| Names in lines | In a reference or an index line, a name that is not a plain word, or is one of the line's words such as `unique`, is written in `[brackets]` with a `]` inside doubled, as SQL Server writes names: `-> [Order Items].id`. |
 
 ## Engines
 

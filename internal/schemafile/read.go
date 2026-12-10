@@ -270,24 +270,28 @@ func parseIdentity(w string) (*model.Identity, error) {
 
 // reference adds a column's compact foreign key, written [schema.]Table.column.
 func (r *tableReader) reference(col, ref string) error {
-	dot := strings.LastIndex(ref, ".")
-	if dot <= 0 || dot == len(ref)-1 {
+	parts := splitNames(ref, '.')
+	if len(parts) < 2 || len(parts) > 3 || slices.Contains(parts, "") {
 		return fmt.Errorf("a reference is written Table.column, not %q", ref)
 	}
-	schema, table := r.splitTable(ref[:dot])
+	schema, table := r.t.Schema, parts[len(parts)-2]
+	if len(parts) == 3 {
+		schema = parts[0]
+	}
 	r.t.ForeignKeys = append(r.t.ForeignKeys, model.ForeignKey{
 		Name: unnamed, Columns: []string{col}, RefSchema: schema, RefTable: table,
-		RefColumns: []string{ref[dot+1:]}, OnDelete: "no action", OnUpdate: "no action",
+		RefColumns: []string{parts[len(parts)-1]}, OnDelete: "no action", OnUpdate: "no action",
 	})
 	return nil
 }
 
 // splitTable splits [schema.]Table; without a schema, the table is in this table's schema.
 func (r *tableReader) splitTable(s string) (schema, table string) {
-	if dot := strings.LastIndex(s, "."); dot > 0 {
-		return s[:dot], s[dot+1:]
+	parts := splitNames(s, '.')
+	if len(parts) == 2 {
+		return parts[0], parts[1]
 	}
-	return r.t.Schema, s
+	return r.t.Schema, unbracket(s)
 }
 
 func (r *tableReader) columnLong(col *model.Column, n *yaml.Node) error {
@@ -385,14 +389,12 @@ func (r *tableReader) foreignKey(n *yaml.Node) error {
 		case "references":
 			var s string
 			if s, err = scalarValue(v); err == nil {
-				open := strings.Index(s, "(")
+				open := indexOutside(s, '(')
 				if open <= 0 || !strings.HasSuffix(s, ")") {
 					return errAt(v, "references is written Table(column, ...), not %q", s)
 				}
 				fk.RefSchema, fk.RefTable = r.splitTable(s[:open])
-				for _, c := range strings.Split(s[open+1:len(s)-1], ",") {
-					fk.RefColumns = append(fk.RefColumns, strings.TrimSpace(c))
-				}
+				fk.RefColumns = splitNames(s[open+1:len(s)-1], ',')
 			}
 		case "on_delete":
 			fk.OnDelete, err = actionValue(v)
@@ -465,13 +467,13 @@ func (r *tableReader) index(n *yaml.Node) error {
 	for len(words) > 0 && !isIndexWord(words[0]) {
 		cols, words = append(cols, words[0]), words[1:]
 	}
-	for _, c := range strings.Split(strings.Join(cols, " "), ",") {
-		f := strings.Fields(c)
+	for _, c := range splitOutside(strings.Join(cols, " "), ',') {
+		f := splitWords(strings.TrimSpace(c))
 		switch {
 		case len(f) == 1 || (len(f) == 2 && f[1] == "asc"):
-			ix.Columns = append(ix.Columns, model.IndexColumn{Name: f[0]})
+			ix.Columns = append(ix.Columns, model.IndexColumn{Name: unbracket(f[0])})
 		case len(f) == 2 && f[1] == "desc":
-			ix.Columns = append(ix.Columns, model.IndexColumn{Name: f[0], Descending: true})
+			ix.Columns = append(ix.Columns, model.IndexColumn{Name: unbracket(f[0]), Descending: true})
 		default:
 			return errAt(line, "index %s: cannot read the column %q", ix.Name, strings.TrimSpace(c))
 		}
@@ -485,8 +487,8 @@ func (r *tableReader) index(n *yaml.Node) error {
 		case w == "clustered":
 			ix.Clustered = true
 		case w == "include" && len(words) > 0 && strings.HasPrefix(words[0], "("):
-			for _, c := range strings.Split(strings.Trim(words[0], "()"), ",") {
-				ix.Include = append(ix.Include, strings.TrimSpace(c))
+			if inner := words[0]; strings.HasSuffix(inner, ")") {
+				ix.Include = append(ix.Include, splitNames(inner[1:len(inner)-1], ',')...)
 			}
 			words = words[1:]
 		case w == "where" && len(words) > 0:

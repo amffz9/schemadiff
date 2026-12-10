@@ -50,7 +50,7 @@ func written(t model.Table) model.Table {
 }
 
 func TestRoundTrip(t *testing.T) {
-	for _, tbl := range []model.Table{customers, orders, inventory} {
+	for _, tbl := range []model.Table{customers, orders, inventory, awkward} {
 		t.Run(tbl.Name, func(t *testing.T) {
 			data, err := TableFile(tbl)
 			if err != nil {
@@ -158,4 +158,27 @@ func TestReadPrimaryKeyAndRepeats(t *testing.T) {
 			t.Errorf("err = %v, want appears twice for:\n%s", err, data)
 		}
 	}
+}
+
+// awkward has names that lines cannot hold as they are: spaces, dots, commas, brackets and the
+// words of an index line.
+var awkward = model.Table{
+	Schema: "dbo", Name: "Order Items",
+	Columns: []model.Column{
+		{Name: "id", Type: "int"},
+		{Name: "order id", Type: "int"},
+		{Name: "unique", Type: "int"},
+		{Name: "a,b", Type: "int", Nullable: true},
+		{Name: "x]y", Type: "int", Nullable: true},
+	},
+	ForeignKeys: []model.ForeignKey{
+		{Name: model.Name{Generated: true}, Columns: []string{"order id"}, RefSchema: "dbo", RefTable: "Orders.v2",
+			RefColumns: []string{"the id"}, OnDelete: "no action", OnUpdate: "no action"},
+		{Name: model.Name{Name: "FK two"}, Columns: []string{"a,b", "x]y"}, RefSchema: "my schema", RefTable: "T",
+			RefColumns: []string{"c,d", "e]f"}, OnDelete: "cascade", OnUpdate: "no action"},
+	},
+	Indexes: []model.Index{
+		{Name: "IX one", Columns: []model.IndexColumn{{Name: "order id", Descending: true}, {Name: "unique"}},
+			Include: []string{"a,b", "x]y"}},
+	},
 }

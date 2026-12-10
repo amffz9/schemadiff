@@ -185,7 +185,7 @@ func (w *tableWriter) claimForeignKey(col string) string {
 			continue
 		}
 		w.usedFK[i] = true
-		return w.refTable(fk) + "." + fk.RefColumns[0]
+		return w.refTable(fk) + "." + quoteName(fk.RefColumns[0])
 	}
 	return ""
 }
@@ -205,9 +205,9 @@ func (w *tableWriter) claimCheck(col string) (model.Check, bool) {
 // refTable names a foreign key's table, with its schema only when that differs from this table's.
 func (w *tableWriter) refTable(fk model.ForeignKey) string {
 	if fk.RefSchema == "" || fk.RefSchema == w.t.Schema {
-		return fk.RefTable
+		return quoteName(fk.RefTable)
 	}
-	return fk.RefSchema + "." + fk.RefTable
+	return quoteName(fk.RefSchema) + "." + quoteName(fk.RefTable)
 }
 
 func (w *tableWriter) uniques() *yaml.Node {
@@ -236,7 +236,7 @@ func (w *tableWriter) foreignKeys() *yaml.Node {
 		m := flowMapping()
 		addName(m, fk.Name)
 		add(m, "columns", flowList(fk.Columns))
-		add(m, "references", str(w.refTable(fk)+"("+strings.Join(fk.RefColumns, ", ")+")"))
+		add(m, "references", str(w.refTable(fk)+"("+quoteNames(fk.RefColumns)+")"))
 		if fk.OnDelete != "no action" {
 			add(m, "on_delete", str(fk.OnDelete))
 		}
@@ -276,9 +276,9 @@ func indexLine(ix model.Index) string {
 	var cols []string
 	for _, c := range ix.Columns {
 		if c.Descending {
-			cols = append(cols, c.Name+" desc")
+			cols = append(cols, quoteName(c.Name)+" desc")
 		} else {
-			cols = append(cols, c.Name)
+			cols = append(cols, quoteName(c.Name))
 		}
 	}
 	line := strings.Join(cols, ", ")
@@ -289,7 +289,7 @@ func indexLine(ix model.Index) string {
 		line += " clustered"
 	}
 	if len(ix.Include) > 0 {
-		line += " include (" + strings.Join(ix.Include, ", ") + ")"
+		line += " include (" + quoteNames(ix.Include) + ")"
 	}
 	if ix.Filter != "" {
 		line += " where " + stripOuter(ix.Filter)
@@ -387,4 +387,12 @@ func addName(m *yaml.Node, n model.Name) {
 	if n.Name != "" && !n.Generated {
 		add(m, "name", str(n.Name))
 	}
+}
+
+func quoteNames(names []string) string {
+	var q []string
+	for _, n := range names {
+		q = append(q, quoteName(n))
+	}
+	return strings.Join(q, ", ")
 }
