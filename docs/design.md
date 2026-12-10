@@ -466,15 +466,16 @@ setup scripts stop hand-kept copies drifting.
    source's converts between them, with a warning for anything the other engine cannot hold.
 5. **v0.5, ALTER output.** `sql` for changed tables. Renames are marked with `was: old_name` on the
    column. Changes that need a table rebuild are printed as `-- manual:` comments, not attempted.
-   Started: for tables both sides have, `sql` writes `ADD` for new columns, foreign keys, unique constraints and checks and `CREATE INDEX` for new
-   indexes, and every other difference is a `-- manual:` line. Nothing it writes drops or changes
-   data. Defaults are added, changed or dropped too; on SQL Server the script looks up the default
-   constraint's name when it runs, since a snapshot does not keep it. An index both sides name with a different
-   definition is rebuilt in one statement, unless it changes between clustered and nonclustered. A column written in the long form with `was: old_name` is renamed (`sp_rename` on SQL
-   Server, `RENAME COLUMN` on MySQL) before anything else is compared. A column whose type only
-   widens (a longer string, a bigger decimal, `int` to `bigint`) or that starts allowing nulls is
-   changed in place, when no key, index, check or default depends on it; any other change to a
-   column stays a `-- manual:` line.
+   Started: for tables both sides have, `sql` writes `ADD` for new columns, foreign keys, unique
+   constraints and checks and `CREATE INDEX` for new indexes, and every other difference is a
+   `-- manual:` line. Nothing it writes drops or changes data. Defaults are added, changed or
+   dropped too; on SQL Server the script looks up the default constraint's name when it runs, since
+   a snapshot does not keep it. An index both sides name with a different definition is rebuilt in
+   one statement, unless it changes between clustered and nonclustered. A column written in the long
+   form with `was: old_name` is renamed (`sp_rename` on SQL Server, `RENAME COLUMN` on MySQL) before
+   anything else is compared. A column whose type only widens (a longer string, a bigger decimal,
+   `int` to `bigint`) or that starts allowing nulls is changed in place, when no key, index, check
+   or default depends on it; any other change to a column stays a `-- manual:` line.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git
