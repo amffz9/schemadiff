@@ -107,4 +107,33 @@ func TestMySQLCommands(t *testing.T) {
 		d.A != "string(100)" || d.B != "string(120)" {
 		t.Errorf("json difference: %+v", d)
 	}
+
+	// A written schema that renames a column: sql writes the rename, and once it has run the
+	// schema matches.
+	for name, content := range map[string]string{
+		"schema/_schema.yaml": "format: 1\nengines: [mysql]\n",
+		"schema/ShopTest/Customers.yaml": "table: Customers\ncolumns:\n  id: int pk identity\n" +
+			"  code: string(20) not null unique\n  full_name:\n    type: string(120)\n    nullable: false\n" +
+			"    default: \"'new'\"\n    was: name\n  points: mysql:int unsigned not null default 0\n",
+	} {
+		os.MkdirAll(filepath.Dir(name), 0o755)
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename := runOK(exitOK, "sql", "schema", "shop")
+	if want := "ALTER TABLE `Customers` RENAME COLUMN `name` TO `full_name`;"; !strings.Contains(rename, want) || strings.Contains(rename, "manual") {
+		t.Errorf("want only %q in:\n%s", want, rename)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, stmt := range []string{"USE ShopTest", strings.TrimSuffix(strings.TrimSpace(strings.SplitN(rename, "\n", 3)[2]), ";")} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	runOK(exitOK, "diff", "schema", "shop")
 }

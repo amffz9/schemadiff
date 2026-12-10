@@ -240,11 +240,15 @@ func sqlType(yamlType string) (string, error) {
 	return "", fmt.Errorf("unknown type %q", yamlType)
 }
 
-// AlterScript writes the steps that bring an existing table in line: ADD COLUMN for new columns
-// and CREATE INDEX for new indexes, then a -- manual: comment for each difference left to a person.
-func AlterScript(t model.Table, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+// AlterScript writes the steps that bring an existing table in line: renames, ADD COLUMN for new
+// columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left to
+// a person.
+func AlterScript(t model.Table, renames [][2]string, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
+	for _, r := range renames {
+		fmt.Fprintf(&b, "ALTER TABLE %s RENAME COLUMN %s TO %s;\n", quote(t.Name), quote(r[0]), quote(r[1]))
+	}
 	for _, c := range addColumns {
 		line, err := columnSQL(c)
 		if err != nil {

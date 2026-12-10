@@ -468,7 +468,9 @@ setup scripts stop hand-kept copies drifting.
    column. Changes that need a table rebuild are printed as `-- manual:` comments, not attempted.
    Started: for tables both sides have, `sql` writes `ADD` for new columns and `CREATE INDEX` for new
    indexes, and every other difference is a `-- manual:` line. Nothing it writes drops or changes
-   data. Renames and type changes are next.
+   data. A column written in the long form with `was: old_name` is renamed (`sp_rename` on SQL
+   Server, `RENAME COLUMN` on MySQL) before anything else is compared. Type and nullability changes
+   are next.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git

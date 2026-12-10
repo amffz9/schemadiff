@@ -329,6 +329,8 @@ func (r *tableReader) columnLong(col *model.Column, n *yaml.Node) error {
 			col.Computed, err = scalarValue(v)
 		case "persisted":
 			col.Persisted, err = boolValue(v)
+		case "was":
+			col.Was, err = scalarValue(v)
 		case "check":
 			var s string
 			s, err = scalarValue(v)

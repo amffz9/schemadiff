@@ -44,6 +44,9 @@ type Column struct {
 	// Computed is the expression of a computed column, or empty.
 	Computed  string
 	Persisted bool
+	// Was is the column's earlier name, which a written schema gives so that sql renames the column
+	// rather than adding a new one. It is not compared.
+	Was string
 }
 
 // Identity is an auto-numbered column's first value and step.

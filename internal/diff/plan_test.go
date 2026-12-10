@@ -37,3 +37,28 @@ func TestPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanRename(t *testing.T) {
+	current := model.Table{Name: "T",
+		Columns: []model.Column{{Name: "id", Type: "int"}, {Name: "placed", Type: "date"}},
+		Indexes: []model.Index{{Name: "IX_placed", Columns: []model.IndexColumn{{Name: "placed"}}}},
+	}
+	desired := model.Table{Name: "T",
+		Columns: []model.Column{{Name: "id", Type: "int"}, {Name: "placed_on", Type: "date", Was: "placed"}},
+		Indexes: []model.Index{{Name: "IX_placed", Columns: []model.IndexColumn{{Name: "placed_on"}}}},
+	}
+	p := Plan(desired, current, Options{})
+	if len(p.Renames) != 1 || p.Renames[0] != [2]string{"placed", "placed_on"} {
+		t.Errorf("renames = %v", p.Renames)
+	}
+	if len(p.AddColumns)+len(p.AddIndexes)+len(p.Manual) != 0 {
+		t.Errorf("after the rename nothing should be left: %+v", p)
+	}
+	if current.Columns[1].Name != "placed" || current.Indexes[0].Columns[0].Name != "placed" {
+		t.Error("Plan changed the table it was given")
+	}
+	// Once renamed, was no longer applies.
+	if p := Plan(desired, renameColumn(current, "placed", "placed_on"), Options{}); len(p.Renames) != 0 {
+		t.Errorf("renamed twice: %v", p.Renames)
+	}
+}

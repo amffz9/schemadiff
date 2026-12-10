@@ -280,11 +280,16 @@ func indexSQL(t model.Table, ix model.Index, name string) string {
 	return stmt
 }
 
-// AlterScript writes the steps that bring an existing table in line: ADD for new columns and
-// CREATE INDEX for new indexes, then a -- manual: comment for each difference left to a person.
-func AlterScript(t model.Table, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+// AlterScript writes the steps that bring an existing table in line: renames, ADD for new
+// columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left
+// to a person.
+func AlterScript(t model.Table, renames [][2]string, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
+	for _, r := range renames {
+		old := strings.ReplaceAll(qualified(t)+"."+quoteName(r[0]), "'", "''")
+		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'COLUMN';\n", old, strings.ReplaceAll(r[1], "'", "''"))
+	}
 	for _, c := range addColumns {
 		line, err := columnSQL(c)
 		if err != nil {
