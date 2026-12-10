@@ -104,3 +104,14 @@ func TestPlanWidens(t *testing.T) {
 		t.Errorf("manual = %s", got)
 	}
 }
+
+func TestPlanAddsForeignKeys(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}}}
+	desired := current
+	desired.ForeignKeys = []model.ForeignKey{{Name: model.Name{Generated: true}, Columns: []string{"a"},
+		RefTable: "U", RefColumns: []string{"id"}, OnDelete: "no action", OnUpdate: "no action"}}
+	p := Plan(desired, current, Options{})
+	if len(p.AddForeignKeys) != 1 || len(p.Manual) != 0 {
+		t.Errorf("plan = %+v", p)
+	}
+}

@@ -17,6 +17,9 @@ type TablePlan struct {
 	// column nothing else depends on, so no data can be lost.
 	AlterColumns []model.Column
 	AddIndexes   []model.Index
+	// AddForeignKeys are foreign keys current lacks. Adding one changes no data; it fails if rows
+	// break it.
+	AddForeignKeys []model.ForeignKey
 	// Manual lists every other difference. Nothing that drops or changes data is ever planned.
 	Manual []Difference
 }
@@ -50,6 +53,10 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 			indexes["index "+ix.Name] = ix
 		}
 	}
+	fks := map[string]model.ForeignKey{}
+	for i, it := range fkItems(desired) {
+		fks[it.desc] = desired.ForeignKeys[i]
+	}
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
 		if d.Note || widened[d.What] {
@@ -58,6 +65,10 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 		if d.A != "" && d.B == "" {
 			if c, ok := cols[d.What]; ok {
 				p.AddColumns = append(p.AddColumns, c)
+				continue
+			}
+			if fk, ok := fks[d.A]; ok && strings.HasPrefix(d.What, "foreign key") {
+				p.AddForeignKeys = append(p.AddForeignKeys, fk)
 				continue
 			}
 			if ix, ok := indexes[d.What]; ok {

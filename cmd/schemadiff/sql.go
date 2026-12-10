@@ -117,7 +117,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 					manual = append(manual, describeStep(d, from.label, target.label))
 				}
 				manualSteps += len(manual)
-				script, w := alterScript(t, p.Renames, p.AddColumns, p.AlterColumns, p.AddIndexes, manual)
+				script, w := alterScript(t, p.Renames, p.AddColumns, p.AlterColumns, p.AddIndexes, p.AddForeignKeys, manual)
 				b.WriteString(script)
 				warnings = append(warnings, w...)
 			}

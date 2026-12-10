@@ -86,19 +86,7 @@ func CreateScript(tables []model.Table) (string, []string) {
 
 	for _, t := range tables {
 		for _, fk := range t.ForeignKeys {
-			ref := model.Table{Schema: fk.RefSchema, Name: fk.RefTable}
-			stmt := "ALTER TABLE " + qualified(t)
-			if fk.Disabled {
-				stmt += " WITH NOCHECK"
-			}
-			stmt += " ADD " + constraint(fk.Name) + "FOREIGN KEY " + columnList(fk.Columns) +
-				" REFERENCES " + qualified(ref) + " " + columnList(fk.RefColumns)
-			if fk.OnDelete != "" && fk.OnDelete != "no action" {
-				stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
-			}
-			if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
-				stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
-			}
+			stmt := fkSQL(t, fk)
 			b.WriteString(stmt + ";\n")
 			if fk.Disabled {
 				if fk.Name.Name == "" || fk.Name.Generated {
@@ -283,7 +271,7 @@ func indexSQL(t model.Table, ix model.Index, name string) string {
 // AlterScript writes the steps that bring an existing table in line: renames, ADD for new
 // columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left
 // to a person.
-func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, addForeignKeys []model.ForeignKey, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
 	for _, r := range renames {
@@ -313,8 +301,29 @@ func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []
 	for _, ix := range addIndexes {
 		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
 	}
+	for _, fk := range addForeignKeys {
+		b.WriteString(fkSQL(t, fk) + ";\n")
+	}
 	for _, m := range manual {
 		fmt.Fprintf(&b, "-- manual: %s: %s\n", qualified(t), m)
 	}
 	return b.String(), warnings
+}
+
+// fkSQL writes the ALTER TABLE statement that adds a foreign key.
+func fkSQL(t model.Table, fk model.ForeignKey) string {
+	ref := model.Table{Schema: fk.RefSchema, Name: fk.RefTable}
+	stmt := "ALTER TABLE " + qualified(t)
+	if fk.Disabled {
+		stmt += " WITH NOCHECK"
+	}
+	stmt += " ADD " + constraint(fk.Name) + "FOREIGN KEY " + columnList(fk.Columns) +
+		" REFERENCES " + qualified(ref) + " " + columnList(fk.RefColumns)
+	if fk.OnDelete != "" && fk.OnDelete != "no action" {
+		stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
+	}
+	if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
+		stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
+	}
+	return stmt
 }

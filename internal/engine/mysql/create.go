@@ -82,18 +82,7 @@ func CreateScript(tables []model.Table) (string, []string) {
 			if fk.Disabled {
 				warn(t, "MySQL cannot disable one foreign key; it is created enabled")
 			}
-			ref := quote(fk.RefTable)
-			if fk.RefSchema != "" && fk.RefSchema != t.Schema {
-				ref = quote(fk.RefSchema) + "." + ref
-			}
-			stmt := "ALTER TABLE " + quote(t.Name) + " ADD " + constraint(fk.Name) + "FOREIGN KEY " +
-				columnList(fk.Columns) + " REFERENCES " + ref + " " + columnList(fk.RefColumns)
-			if fk.OnDelete != "" && fk.OnDelete != "no action" {
-				stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
-			}
-			if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
-				stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
-			}
+			stmt := fkSQL(t, fk)
 			b.WriteString(stmt + ";\n")
 		}
 	}
@@ -243,7 +232,7 @@ func sqlType(yamlType string) (string, error) {
 // AlterScript writes the steps that bring an existing table in line: renames, ADD COLUMN for new
 // columns and CREATE INDEX for new indexes, then a -- manual: comment for each difference left to
 // a person.
-func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []model.Column, addIndexes []model.Index, addForeignKeys []model.ForeignKey, manual []string) (string, []string) {
 	var b strings.Builder
 	var warnings []string
 	for _, r := range renames {
@@ -285,8 +274,28 @@ func AlterScript(t model.Table, renames [][2]string, addColumns, alterColumns []
 		}
 		fmt.Fprintf(&b, "%s%s ON %s (%s);\n", kind, quote(ix.Name), quote(t.Name), strings.Join(cols, ", "))
 	}
+	for _, fk := range addForeignKeys {
+		b.WriteString(fkSQL(t, fk) + ";\n")
+	}
 	for _, m := range manual {
 		fmt.Fprintf(&b, "-- manual: %s: %s\n", tableLabel(t), m)
 	}
 	return b.String(), warnings
+}
+
+// fkSQL writes the ALTER TABLE statement that adds a foreign key.
+func fkSQL(t model.Table, fk model.ForeignKey) string {
+	ref := quote(fk.RefTable)
+	if fk.RefSchema != "" && fk.RefSchema != t.Schema {
+		ref = quote(fk.RefSchema) + "." + ref
+	}
+	stmt := "ALTER TABLE " + quote(t.Name) + " ADD " + constraint(fk.Name) + "FOREIGN KEY " +
+		columnList(fk.Columns) + " REFERENCES " + ref + " " + columnList(fk.RefColumns)
+	if fk.OnDelete != "" && fk.OnDelete != "no action" {
+		stmt += " ON DELETE " + strings.ToUpper(fk.OnDelete)
+	}
+	if fk.OnUpdate != "" && fk.OnUpdate != "no action" {
+		stmt += " ON UPDATE " + strings.ToUpper(fk.OnUpdate)
+	}
+	return stmt
 }
