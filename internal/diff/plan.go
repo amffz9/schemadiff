@@ -28,6 +28,8 @@ type TablePlan struct {
 	// rather than changes data when rows break it.
 	AddUniques []model.Key
 	AddChecks  []model.Check
+	// RenameObjects are keys, indexes and constraints that match but are named differently.
+	RenameObjects []ObjectRename
 	// SetDefaults are columns whose default is to change: each holds the current column with
 	// the desired default, empty to drop it. Changing a default changes no data.
 	SetDefaults []model.Column
@@ -97,6 +99,10 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
 	for _, d := range r.Differences {
 		if d.Note || widened[d.What] {
+			continue
+		}
+		if kind, ok := strings.CutSuffix(d.What, " name"); ok && !strings.HasPrefix(d.What, "column ") {
+			p.RenameObjects = append(p.RenameObjects, ObjectRename{Kind: kind, From: d.B, To: d.A})
 			continue
 		}
 		if ix, ok := indexes[d.What]; ok && d.A != "" && d.B != "" && currentIndexes[d.What].Clustered == ix.Clustered {
@@ -294,4 +300,11 @@ func precisionScale(s string) (int, int, bool) {
 		si, err2 = strconv.Atoi(strings.TrimSpace(sc))
 	}
 	return pi, si, err1 == nil && err2 == nil
+}
+
+// ObjectRename renames a key, index or constraint.
+type ObjectRename struct {
+	// Kind is primary key, unique, foreign key, check or index.
+	Kind     string
+	From, To string
 }

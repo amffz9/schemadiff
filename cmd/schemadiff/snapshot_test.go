@@ -285,6 +285,27 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Fatalf("running the script: %v\n%s", err, rebuild)
 	}
 
+	// Renamed indexes and constraints are renamed in place.
+	for _, stmt := range []string{
+		"EXEC sp_rename N''sales.Orders.IX_Orders_note'', N''IX_Orders_note_memo'', N''INDEX''",
+		"EXEC sp_rename N''sales.CK_Orders_memo'', N''CK_Orders_memo_set'', N''OBJECT''",
+	} {
+		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
+	renames := stdout.String()
+	if !strings.Contains(renames, "N'IX_Orders_note_memo', N'INDEX'") || !strings.Contains(renames, "N'CK_Orders_memo_set', N'OBJECT'") ||
+		strings.Contains(renames, "manual") {
+		t.Fatalf("rename script:\n%s%s", renames, stderr.String())
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", renames); err != nil {
+		t.Fatalf("running the script: %v\n%s", err, renames)
+	}
+
 	// A default is added, then changed: the script drops the old one by the name SQL Server gave it.
 	for i, def := range []string{"N''none''", "N''n/a''"} {
 		if i > 0 {

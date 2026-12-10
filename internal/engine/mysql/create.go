@@ -240,6 +240,14 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 	for _, r := range renames {
 		fmt.Fprintf(&b, "ALTER TABLE %s RENAME COLUMN %s TO %s;\n", quote(t.Name), quote(r[0]), quote(r[1]))
 	}
+	for _, r := range p.RenameObjects {
+		switch r.Kind {
+		case "index", "unique":
+			fmt.Fprintf(&b, "ALTER TABLE %s RENAME INDEX %s TO %s;\n", quote(t.Name), quote(r.From), quote(r.To))
+		default:
+			fmt.Fprintf(&b, "-- manual: %s: rename %s %s to %s; MySQL cannot rename one in place\n", tableLabel(t), r.Kind, r.From, r.To)
+		}
+	}
 	for _, c := range addColumns {
 		line, err := columnSQL(c)
 		if err != nil {

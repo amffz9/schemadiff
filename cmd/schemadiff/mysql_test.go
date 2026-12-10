@@ -180,6 +180,8 @@ func TestMySQLCommands(t *testing.T) {
 		// The index a foreign key needs is rebuilt in one statement.
 		{"Orders.yaml", "- customer_id: customer_id\n", "- customer_id: customer_id, status\n",
 			"DROP INDEX `customer_id`, ADD INDEX `customer_id` (`customer_id`, `status`)"},
+		{"Orders.yaml", "- customer_id: customer_id\n", "- IX_Orders_customer: customer_id, status\n",
+			"RENAME INDEX `customer_id` TO `IX_Orders_customer`"},
 	} {
 		base := customers
 		if round.file == "Orders.yaml" {

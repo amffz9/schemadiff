@@ -280,6 +280,18 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		old := strings.ReplaceAll(qualified(t)+"."+quoteName(r[0]), "'", "''")
 		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'COLUMN';\n", old, strings.ReplaceAll(r[1], "'", "''"))
 	}
+	for _, r := range p.RenameObjects {
+		if r.Kind == "index" {
+			fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'INDEX';\n", sqlString(qualified(t)+"."+quoteName(r.From)), sqlString(r.To))
+			continue
+		}
+		// Keys and constraints are objects of the table's schema.
+		old := quoteName(r.From)
+		if t.Schema != "" {
+			old = quoteName(t.Schema) + "." + old
+		}
+		fmt.Fprintf(&b, "EXEC sp_rename N'%s', N'%s', N'OBJECT';\n", sqlString(old), sqlString(r.To))
+	}
 	for _, c := range addColumns {
 		line, err := columnSQL(c)
 		if err != nil {

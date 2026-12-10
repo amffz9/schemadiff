@@ -182,3 +182,23 @@ func TestPlanChangesIndexes(t *testing.T) {
 		t.Errorf("manual = %+v; want IX_b, which changes from clustered", p.Manual)
 	}
 }
+
+func TestPlanRenamesObjects(t *testing.T) {
+	current := model.Table{Name: "T", Columns: []model.Column{{Name: "a", Type: "int"}},
+		Indexes: []model.Index{{Name: "IX_old", Columns: []model.IndexColumn{{Name: "a"}}}},
+		Checks:  []model.Check{{Name: model.Name{Name: "CK_old"}, Expression: "a > 0"}},
+	}
+	desired := current
+	desired.Indexes = []model.Index{{Name: "IX_new", Columns: []model.IndexColumn{{Name: "a"}}}}
+	desired.Checks = []model.Check{{Name: model.Name{Name: "CK_new"}, Expression: "a > 0"}}
+	p := Plan(desired, current, Options{})
+	want := []ObjectRename{{"check", "CK_old", "CK_new"}, {"index", "IX_old", "IX_new"}}
+	if len(p.Manual) != 0 || len(p.RenameObjects) != 2 {
+		t.Fatalf("plan = %+v", p)
+	}
+	for i, r := range p.RenameObjects {
+		if r != want[i] {
+			t.Errorf("rename %d = %+v, want %+v", i, r, want[i])
+		}
+	}
+}
