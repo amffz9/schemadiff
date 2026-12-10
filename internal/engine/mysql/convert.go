@@ -80,35 +80,30 @@ var castTypes = map[string]string{
 	"char": "char", "nchar": "char", "float": "double", "real": "float",
 }
 
-// convertCalls rewrites each CONVERT(type, value) as CAST(value AS type), MySQL's spelling.
-// A CONVERT with a style, or whose type MySQL cannot cast to, is left as it is.
+// convertCalls rewrites each CONVERT(type, value) as CAST(value AS type), MySQL's spelling,
+// including any inside the value. A CONVERT with a style, or whose type MySQL cannot cast to, is
+// left as it is.
 func convertCalls(expr string) string {
-	var b strings.Builder
-	for {
-		m := convertStart.FindStringSubmatchIndex(expr)
-		if m == nil {
-			return b.String() + expr
-		}
-		open := strings.IndexByte(expr[m[0]:], '(') + m[0]
-		end := closingBracket(expr[open:]) + open
-		cast, ok := castTypes[strings.ToLower(expr[m[2]:m[3]])]
-		value := expr[m[1]:max(end, m[1])]
-		if end < open || !ok || topLevelComma(value) {
-			b.WriteString(expr[:m[1]])
-			expr = expr[m[1]:]
-			continue
-		}
-		size := ""
-		if m[4] >= 0 && cast != "signed" && cast != "unsigned" && cast != "double" && cast != "float" {
-			size = strings.ReplaceAll(expr[m[4]:m[5]], " ", "")
-			if cast == "datetime" || cast == "time" {
-				inner, _ := clampFraction(cast, strings.Trim(size, "()"))
-				size = "(" + inner + ")"
-			}
-		}
-		b.WriteString(expr[:m[0]] + "CAST(" + strings.TrimSpace(value) + " AS " + cast + size + ")")
-		expr = expr[end+1:]
+	m := convertStart.FindStringSubmatchIndex(expr)
+	if m == nil {
+		return expr
 	}
+	open := strings.IndexByte(expr[m[0]:], '(') + m[0]
+	end := closingBracket(expr[open:]) + open
+	cast, ok := castTypes[strings.ToLower(expr[m[2]:m[3]])]
+	if end < m[1] || !ok || topLevelComma(expr[m[1]:end]) {
+		return expr[:m[1]] + convertCalls(expr[m[1]:])
+	}
+	size := ""
+	if m[4] >= 0 && cast != "signed" && cast != "unsigned" && cast != "double" && cast != "float" {
+		size = strings.ReplaceAll(expr[m[4]:m[5]], " ", "")
+		if cast == "datetime" || cast == "time" {
+			inner, _ := clampFraction(cast, strings.Trim(size, "()"))
+			size = "(" + inner + ")"
+		}
+	}
+	value := convertCalls(strings.TrimSpace(expr[m[1]:end]))
+	return expr[:m[0]] + "CAST(" + value + " AS " + cast + size + ")" + convertCalls(expr[end+1:])
 }
 
 // topLevelComma reports whether an argument list holds a comma outside brackets and strings.

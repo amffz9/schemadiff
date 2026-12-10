@@ -53,64 +53,18 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	// Folders first: a live side reads the databases a folder has, unless told otherwise.
-	chosen := append([]string(nil), dbs...)
-	sides := make([]*source, 2)
-	for i, arg := range pos {
-		if isFolder(arg) {
-			if sides[i], err = loadFolder(arg, stderr); err != nil {
-				fmt.Fprintf(stderr, "schemadiff: %v\n", err)
-				return exitError
-			}
-			if len(dbs) == 0 {
-				for name := range sides[i].dbs {
-					dbs = append(dbs, name)
-				}
-			}
-		}
+	a, b, err := loadSides(ctx, pos, dbs, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
+		return exitError
 	}
-	for i, arg := range pos {
-		if sides[i] == nil {
-			if sides[i], err = loadLive(ctx, arg, dbs); err != nil {
-				fmt.Fprintf(stderr, "schemadiff: %v\n", err)
-				return exitError
-			}
-		}
-	}
-	a, b := sides[0], sides[1]
-	narrow(chosen, a, b)
-
 	opts := diff.Options{DeclaredA: a.written, DeclaredB: b.written, IgnoreNames: *ignoreNames, StrictOrder: *strictOrder}
 	filter, err := loadFilter(schemas, tableFilter)
 	if err != nil {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
-	type row struct {
-		Database string `json:"database"`
-		diff.Difference
-	}
-	var rows []row
-	var skipped []string
-	for _, name := range sortedNames(a.dbs, b.dbs) {
-		da, inA := a.dbs[name]
-		db, inB := b.dbs[name]
-		switch {
-		case inA && inB:
-			r := diff.Compare(filter.Apply(da), filter.Apply(db), opts)
-			for _, d := range r.Differences {
-				rows = append(rows, row{name, d})
-			}
-			for _, s := range r.Skipped {
-				skipped = append(skipped, name+": "+s)
-			}
-		case inA:
-			rows = append(rows, row{name, diff.Difference{What: "database", A: "present"}})
-		default:
-			rows = append(rows, row{name, diff.Difference{What: "database", B: "present"}})
-		}
-	}
-
+	rows, skipped := compareSources(a, b, filter, opts)
 	found := false
 	for _, r := range rows {
 		if !r.Note {
@@ -119,40 +73,12 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *format == "json" {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		out := struct {
-			A           string   `json:"a"`
-			B           string   `json:"b"`
-			Differences []row    `json:"differences"`
-			Skipped     []string `json:"skipped,omitempty"`
-		}{a.label, b.label, rows, skipped}
-		if out.Differences == nil {
-			out.Differences = []row{}
-		}
-		if err := enc.Encode(out); err != nil {
+		if err := writeDiffJSON(stdout, a, b, rows, skipped); err != nil {
 			fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 			return exitError
 		}
 	} else {
-		for _, r := range rows {
-			where := r.Database
-			if r.Table != "" {
-				where += "." + r.Table
-			}
-			prefix := ""
-			if r.Note {
-				prefix = "note: "
-			}
-			switch {
-			case r.A == "":
-				fmt.Fprintf(stdout, "%s%s: %s only in %s: %s\n", prefix, where, r.What, b.label, r.B)
-			case r.B == "":
-				fmt.Fprintf(stdout, "%s%s: %s only in %s: %s\n", prefix, where, r.What, a.label, r.A)
-			default:
-				fmt.Fprintf(stdout, "%s%s: %s: %s in %s, %s in %s\n", prefix, where, r.What, r.A, a.label, r.B, b.label)
-			}
-		}
+		writeDiffText(stdout, a, b, rows)
 		if len(skipped) > 0 {
 			if *extras {
 				for _, s := range skipped {
@@ -171,6 +97,103 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 		return exitFound
 	}
 	return exitOK
+}
+
+// loadSides loads the two sources diff compares, narrowed to the databases asked for. Folders
+// load first, so a live side reads the databases a folder has unless told otherwise.
+func loadSides(ctx context.Context, pos, dbs []string, stderr io.Writer) (*source, *source, error) {
+	chosen := append([]string(nil), dbs...)
+	sides := make([]*source, 2)
+	var err error
+	for i, arg := range pos {
+		if isFolder(arg) {
+			if sides[i], err = loadFolder(arg, stderr); err != nil {
+				return nil, nil, err
+			}
+			if len(dbs) == 0 {
+				for name := range sides[i].dbs {
+					dbs = append(dbs, name)
+				}
+			}
+		}
+	}
+	for i, arg := range pos {
+		if sides[i] == nil {
+			if sides[i], err = loadLive(ctx, arg, dbs); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	narrow(chosen, sides[0], sides[1])
+	return sides[0], sides[1], nil
+}
+
+// diffRow is one difference, with the database it is in.
+type diffRow struct {
+	Database string `json:"database"`
+	diff.Difference
+}
+
+// compareSources compares each database the two sources have, and returns the differences and
+// the tables left out because a written side does not declare them.
+func compareSources(a, b *source, filter diff.Filter, opts diff.Options) (rows []diffRow, skipped []string) {
+	for _, name := range sortedNames(a.dbs, b.dbs) {
+		da, inA := a.dbs[name]
+		db, inB := b.dbs[name]
+		switch {
+		case inA && inB:
+			r := diff.Compare(filter.Apply(da), filter.Apply(db), opts)
+			for _, d := range r.Differences {
+				rows = append(rows, diffRow{name, d})
+			}
+			for _, s := range r.Skipped {
+				skipped = append(skipped, name+": "+s)
+			}
+		case inA:
+			rows = append(rows, diffRow{name, diff.Difference{What: "database", A: "present"}})
+		default:
+			rows = append(rows, diffRow{name, diff.Difference{What: "database", B: "present"}})
+		}
+	}
+	return rows, skipped
+}
+
+// writeDiffJSON writes the differences as one JSON document.
+func writeDiffJSON(w io.Writer, a, b *source, rows []diffRow, skipped []string) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	out := struct {
+		A           string    `json:"a"`
+		B           string    `json:"b"`
+		Differences []diffRow `json:"differences"`
+		Skipped     []string  `json:"skipped,omitempty"`
+	}{a.label, b.label, rows, skipped}
+	if out.Differences == nil {
+		out.Differences = []diffRow{}
+	}
+	return enc.Encode(out)
+}
+
+// writeDiffText writes each difference on a line, saying which side has what.
+func writeDiffText(w io.Writer, a, b *source, rows []diffRow) {
+	for _, r := range rows {
+		where := r.Database
+		if r.Table != "" {
+			where += "." + r.Table
+		}
+		prefix := ""
+		if r.Note {
+			prefix = "note: "
+		}
+		switch {
+		case r.A == "":
+			fmt.Fprintf(w, "%s%s: %s only in %s: %s\n", prefix, where, r.What, b.label, r.B)
+		case r.B == "":
+			fmt.Fprintf(w, "%s%s: %s only in %s: %s\n", prefix, where, r.What, a.label, r.A)
+		default:
+			fmt.Fprintf(w, "%s%s: %s: %s in %s, %s in %s\n", prefix, where, r.What, r.A, a.label, r.B, b.label)
+		}
+	}
 }
 
 func isFolder(arg string) bool {

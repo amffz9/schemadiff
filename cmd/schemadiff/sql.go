@@ -64,25 +64,9 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if *engine == "" {
-		// The target's engine, as the SQL is for it, else the source's.
-		engines := from.engines
-		if target != nil {
-			engines = target.engines
-		}
-		if len(engines) != 1 {
-			fmt.Fprintf(stderr, "schemadiff: %s is for %d engines; choose one with --engine\n", pos[len(pos)-1], len(engines))
-			return exitError
-		}
-		*engine = engines[0]
-	}
-	createScript, alterScript, wrapScript := sqlserver.CreateScript, sqlserver.AlterScript, sqlserver.WrapScript
-	switch *engine {
-	case "sqlserver":
-	case "mysql":
-		createScript, alterScript, wrapScript = mysql.CreateScript, mysql.AlterScript, mysql.WrapScript
-	default:
-		fmt.Fprintf(stderr, "schemadiff: no SQL for engine %q; choose sqlserver or mysql\n", *engine)
+	w, err := chooseWriter(*engine, from, target, pos[len(pos)-1])
+	if err != nil {
+		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
 	if target != nil {
@@ -97,84 +81,17 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	manualSteps := 0
 	for _, name := range sortedNames(from.dbs) {
-		tables := filter.Apply(from.dbs[name]).Tables
-		var b strings.Builder
-		var warnings []string
-		// Foreign keys of tables that exist come after everything else, as one may reference a
-		// table, column or key the script adds.
-		var laterKeys []func()
-		if target != nil {
-			have := map[string]model.Table{}
-			for _, t := range filter.Apply(target.dbs[name]).Tables {
-				have[t.Schema+"."+t.Name] = t
-			}
-			// Every table of the target counts here, filtered or not: a column another table's
-			// foreign key references cannot simply be dropped and made again.
-			referenced := referencedColumns(target.dbs[name])
-			var missing []model.Table
-			for _, t := range tables {
-				current, ok := have[t.Schema+"."+t.Name]
-				if !ok {
-					missing = append(missing, t)
-					continue
-				}
-				p := diff.Plan(t, current, diff.Options{}, referenced[t.Schema+"."+t.Name])
-				var manual []string
-				for _, d := range p.Manual {
-					manual = append(manual, describeStep(d, from.label, target.label))
-				}
-				keys := diff.TablePlan{AddForeignKeys: p.AddForeignKeys}
-				p.AddForeignKeys = nil
-				script, w := alterScript(t, p, manual)
-				b.WriteString(script)
-				warnings = append(warnings, w...)
-				if len(keys.AddForeignKeys) > 0 {
-					laterKeys = append(laterKeys, func() {
-						script, w := alterScript(t, keys, nil)
-						b.WriteString(script)
-						warnings = append(warnings, w...)
-					})
-				}
-			}
-			tables = missing
-			if !from.written {
-				// Tables only the target has are never dropped; a person decides.
-				wanted := map[string]bool{}
-				for _, t := range filter.Apply(from.dbs[name]).Tables {
-					wanted[t.Schema+"."+t.Name] = true
-				}
-				for _, t := range filter.Apply(target.dbs[name]).Tables {
-					if !wanted[t.Schema+"."+t.Name] {
-						fmt.Fprintf(&b, "%s table %s only in %s\n", sqlscript.ManualPrefix, strings.TrimPrefix(t.Schema+"."+t.Name, "."), target.label)
-					}
-				}
-			}
-		}
-		if len(tables) > 0 {
-			script, w := createScript(tables)
-			b.WriteString(script)
-			warnings = append(warnings, w...)
-		}
-		for _, f := range laterKeys {
-			f()
-		}
-		script := b.String()
-		statements := false
-		for _, line := range strings.Split(script, "\n") {
-			if strings.HasPrefix(line, sqlscript.ManualPrefix) {
-				manualSteps++
-			} else if line != "" && !strings.HasPrefix(line, "--") {
-				statements = true
-			}
-		}
+		script, warnings := w.database(name, from, target, filter)
+		manual, statements := countLines(script)
+		manualSteps += manual
 		if statements {
-			script = wrapScript(script)
+			script = w.wrap(script)
 		}
 		if script != "" {
 			fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, script)
 		}
-		for _, w := range warnings {
-			fmt.Fprintf(stderr, "warning: %s.%s\n", name, w)
+		for _, warning := range warnings {
+			fmt.Fprintf(stderr, "warning: %s.%s\n", name, warning)
 		}
 	}
 	if manualSteps > 0 {
@@ -182,6 +99,124 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 			pick(manualSteps, "it is", "they are"), sqlscript.ManualPrefix, pick(manualSteps, "line", "lines"))
 	}
 	return exitOK
+}
+
+// scriptWriter is one engine's way of writing SQL.
+type scriptWriter struct {
+	create func([]model.Table) (string, []string)
+	alter  func(model.Table, diff.TablePlan, []string) (string, []string)
+	wrap   func(string) string
+}
+
+// chooseWriter picks the engine to write SQL for: the one asked for, else the target's, as the
+// SQL is for it, else the source's. last names the source whose engine counts, for the error.
+func chooseWriter(engine string, from, target *source, last string) (scriptWriter, error) {
+	if engine == "" {
+		engines := from.engines
+		if target != nil {
+			engines = target.engines
+		}
+		if len(engines) != 1 {
+			return scriptWriter{}, fmt.Errorf("%s is for %d engines; choose one with --engine", last, len(engines))
+		}
+		engine = engines[0]
+	}
+	switch engine {
+	case "sqlserver":
+		return scriptWriter{sqlserver.CreateScript, sqlserver.AlterScript, sqlserver.WrapScript}, nil
+	case "mysql":
+		return scriptWriter{mysql.CreateScript, mysql.AlterScript, mysql.WrapScript}, nil
+	}
+	return scriptWriter{}, fmt.Errorf("no SQL for engine %q; choose sqlserver or mysql", engine)
+}
+
+// database writes the script for one database: ALTER for the tables the target has, CREATE for
+// the rest, and the foreign keys of altered tables last, as one may reference a table, column or
+// key the script adds. Without a target every table is created.
+func (w scriptWriter) database(name string, from, target *source, filter diff.Filter) (string, []string) {
+	var b strings.Builder
+	var warnings []string
+	write := func(script string, w []string) {
+		b.WriteString(script)
+		warnings = append(warnings, w...)
+	}
+	tables := filter.Apply(from.dbs[name]).Tables
+	var laterKeys []func()
+	if target != nil {
+		var missing []model.Table
+		missing, laterKeys = w.alterTables(tables, target.dbs[name], filter, from.label, target.label, write)
+		tables = missing
+		if !from.written {
+			b.WriteString(onlyInTarget(from.dbs[name], target.dbs[name], filter, target.label))
+		}
+	}
+	if len(tables) > 0 {
+		write(w.create(tables))
+	}
+	for _, f := range laterKeys {
+		f()
+	}
+	return b.String(), warnings
+}
+
+// alterTables writes the ALTER script for each table the target database has, and returns the
+// tables it lacks, to be created, and the foreign keys to add once everything else is done.
+func (w scriptWriter) alterTables(tables []model.Table, targetDB model.Database, filter diff.Filter, fromLabel, targetLabel string,
+	write func(string, []string)) (missing []model.Table, laterKeys []func()) {
+	have := map[string]model.Table{}
+	for _, t := range filter.Apply(targetDB).Tables {
+		have[t.Schema+"."+t.Name] = t
+	}
+	// Every table of the target counts here, filtered or not: a column another table's foreign
+	// key references cannot simply be dropped and made again.
+	referenced := referencedColumns(targetDB)
+	for _, t := range tables {
+		current, ok := have[t.Schema+"."+t.Name]
+		if !ok {
+			missing = append(missing, t)
+			continue
+		}
+		p := diff.Plan(t, current, diff.Options{}, referenced[t.Schema+"."+t.Name])
+		var manual []string
+		for _, d := range p.Manual {
+			manual = append(manual, describeStep(d, fromLabel, targetLabel))
+		}
+		keys := diff.TablePlan{AddForeignKeys: p.AddForeignKeys}
+		p.AddForeignKeys = nil
+		write(w.alter(t, p, manual))
+		if len(keys.AddForeignKeys) > 0 {
+			laterKeys = append(laterKeys, func() { write(w.alter(t, keys, nil)) })
+		}
+	}
+	return missing, laterKeys
+}
+
+// onlyInTarget writes a manual line for each table only the target has. They are never dropped;
+// a person decides.
+func onlyInTarget(fromDB, targetDB model.Database, filter diff.Filter, targetLabel string) string {
+	wanted := map[string]bool{}
+	for _, t := range filter.Apply(fromDB).Tables {
+		wanted[t.Schema+"."+t.Name] = true
+	}
+	var b strings.Builder
+	for _, t := range filter.Apply(targetDB).Tables {
+		if !wanted[t.Schema+"."+t.Name] {
+			fmt.Fprintf(&b, "%s table %s only in %s\n", sqlscript.ManualPrefix, strings.TrimPrefix(t.Schema+"."+t.Name, "."), targetLabel)
+		}
+	}
+	return b.String()
+}
+
+// countLines counts a script's manual lines, and says whether it holds any statement.
+func countLines(script string) (manual int, statements bool) {
+	for _, line := range strings.Split(script, "\n") {
+		if strings.HasPrefix(line, sqlscript.ManualPrefix) {
+			manual++
+		} else if line != "" && !strings.HasPrefix(line, "--") {
+			statements = true
+		}
+	}
+	return manual, statements
 }
 
 // describeStep says what a manual step is, in the words diff uses.

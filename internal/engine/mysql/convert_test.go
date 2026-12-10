@@ -44,10 +44,12 @@ func TestRewrite(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"(CONVERT([datetime2](3),getutcdate()))":        "(CAST(utc_timestamp() AS datetime(3)))",
-		"convert(datetime2(7), [a]) > convert(int,[b])": "CAST(`a` AS datetime(6)) > CAST(`b` AS signed)",
-		"CONVERT(varchar(10),[a],120)":                  "CONVERT(varchar(10),`a`,120)",
-		"CONVERT([geography],[a])":                      "CONVERT(`geography`,`a`)",
+		"(CONVERT([datetime2](3),getutcdate()))":          "(CAST(utc_timestamp() AS datetime(3)))",
+		"convert(datetime2(7), [a]) > convert(int,[b])":   "CAST(`a` AS datetime(6)) > CAST(`b` AS signed)",
+		"CONVERT(varchar(10),[a],120)":                    "CONVERT(varchar(10),`a`,120)",
+		"CONVERT([geography],[a])":                        "CONVERT(`geography`,`a`)",
+		"CONVERT(int,CONVERT(varchar(10),[a]))":           "CAST(CAST(`a` AS char(10)) AS signed)",
+		"CONVERT(varchar(10),[a],120) + CONVERT(int,[b])": "CONVERT(varchar(10),`a`,120) + CAST(`b` AS signed)",
 	} {
 		if got := rewrite(in); got != want {
 			t.Errorf("rewrite(%q) = %q, want %q", in, got, want)

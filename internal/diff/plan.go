@@ -71,6 +71,44 @@ func (d Dependents) Any() bool {
 // that foreign keys reference, from any table of its database.
 func Plan(desired, current model.Table, opts Options, referenced map[string]bool) TablePlan {
 	var p TablePlan
+	current = p.renameColumns(desired, current)
+	// A column with a feature the model does not keep, such as MySQL's ON UPDATE, is never
+	// restated: the statement would drop the feature.
+	extras := columnsWithExtras(current)
+	// handled marks the column differences, by column and attribute, the plan already covers.
+	handled := map[[2]string]bool{}
+	p.setDefaults(desired, current, extras, handled)
+	p.alterColumns(desired, current, extras, handled, referenced)
+
+	want := wantedObjects(desired)
+	currentIndexes := map[string]model.Index{}
+	for _, ix := range current.Indexes {
+		currentIndexes[ix.Name] = ix
+	}
+	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
+	for _, d := range r.Differences {
+		if d.Kind == "unsupported features" {
+			// The features themselves are not created or dropped here, but a person should know.
+			p.Manual = append(p.Manual, d)
+			continue
+		}
+		if d.Note || (d.Kind == "column" && handled[[2]string{d.Name, d.Attr}]) {
+			continue
+		}
+		if !p.add(d, want, currentIndexes) {
+			p.Manual = append(p.Manual, d)
+		}
+	}
+	// Renames come first in a script, so dependents are dropped and made again by their new names.
+	for col, dep := range p.Dependents {
+		p.Dependents[col] = dep.renamed(p.RenameObjects)
+	}
+	return p
+}
+
+// renameColumns plans the renames desired asks for with was:, where current still has the old
+// name and not the new, and returns current with them made.
+func (p *TablePlan) renameColumns(desired, current model.Table) model.Table {
 	have := map[string]bool{}
 	for _, c := range current.Columns {
 		have[c.Name] = true
@@ -83,10 +121,12 @@ func Plan(desired, current model.Table, opts Options, referenced map[string]bool
 			have[c.Name] = true
 		}
 	}
-	// A column with a feature the model does not keep, such as MySQL's ON UPDATE, is never
-	// restated: the statement would drop the feature.
-	extras := columnsWithExtras(current)
-	handled := map[[2]string]bool{}
+	return current
+}
+
+// setDefaults plans a new default for each column both tables have whose default differs. Identity
+// and computed columns are left alone.
+func (p *TablePlan) setDefaults(desired, current model.Table, extras map[string]bool, handled map[[2]string]bool) {
 	currentCols := map[string]model.Column{}
 	for _, c := range current.Columns {
 		currentCols[c.Name] = c
@@ -101,6 +141,10 @@ func Plan(desired, current model.Table, opts Options, referenced map[string]bool
 		p.SetDefaults = append(p.SetDefaults, c)
 		handled[[2]string{d.Name, "default"}] = true
 	}
+}
+
+// alterColumns plans the column changes that keep every value, with what uses each column.
+func (p *TablePlan) alterColumns(desired, current model.Table, extras map[string]bool, handled map[[2]string]bool, referenced map[string]bool) {
 	for _, c := range safeChanges(desired, current) {
 		if extras[c.Name] {
 			continue
@@ -117,85 +161,84 @@ func Plan(desired, current model.Table, opts Options, referenced map[string]bool
 			p.Dependents[c.Name] = dep
 		}
 	}
-	cols := map[string]model.Column{}
-	for _, c := range desired.Columns {
-		cols[c.Name] = c
+}
+
+// wanted holds what the desired table defines, looked up the way differences name it: columns
+// and indexes by name, the rest by their description.
+type wanted struct {
+	columns     map[string]model.Column
+	indexes     map[string]model.Index
+	foreignKeys map[string]model.ForeignKey
+	uniques     map[string]model.Key
+	checks      map[string]model.Check
+}
+
+func wantedObjects(desired model.Table) wanted {
+	w := wanted{
+		columns: map[string]model.Column{}, indexes: map[string]model.Index{},
+		foreignKeys: map[string]model.ForeignKey{}, uniques: map[string]model.Key{}, checks: map[string]model.Check{},
 	}
-	indexes := map[string]model.Index{}
+	for _, c := range desired.Columns {
+		w.columns[c.Name] = c
+	}
 	for _, ix := range desired.Indexes {
 		if ix.Name != "" {
-			indexes[ix.Name] = ix
+			w.indexes[ix.Name] = ix
 		}
 	}
-	fks := map[string]model.ForeignKey{}
 	for i, it := range fkItems(desired) {
-		fks[it.desc] = desired.ForeignKeys[i]
+		w.foreignKeys[it.desc] = desired.ForeignKeys[i]
 	}
-	uniques := map[string]model.Key{}
 	for i, it := range uniqueItems(desired.Uniques) {
-		uniques[it.desc] = desired.Uniques[i]
+		w.uniques[it.desc] = desired.Uniques[i]
 	}
-	checks := map[string]model.Check{}
 	for i, it := range checkItems(desired.Checks) {
-		checks[it.desc] = desired.Checks[i]
+		w.checks[it.desc] = desired.Checks[i]
 	}
-	currentIndexes := map[string]model.Index{}
-	for _, ix := range current.Indexes {
-		currentIndexes[ix.Name] = ix
-	}
-	r := Compare(model.Database{Tables: []model.Table{desired}}, model.Database{Tables: []model.Table{current}}, opts)
-	for _, d := range r.Differences {
-		if d.Kind == "unsupported features" {
-			// The features themselves are not created or dropped here, but a person should know.
-			p.Manual = append(p.Manual, d)
-			continue
+	return w
+}
+
+// add plans the statement for one difference, when it is one a script can make safely: a
+// renamed key, index or constraint, a changed index, or a new column, foreign key, unique
+// constraint, check or index. It reports false for anything else, which stays with a person.
+func (p *TablePlan) add(d Difference, want wanted, currentIndexes map[string]model.Index) bool {
+	added := d.A != "" && d.B == ""
+	switch {
+	case d.Attr == "name" && d.Kind != "column":
+		p.RenameObjects = append(p.RenameObjects, ObjectRename{Kind: d.Kind, From: d.B, To: d.A})
+		return true
+	case d.Kind == "index" && d.Attr == "" && d.A != "" && d.B != "":
+		if ix, ok := want.indexes[d.Name]; ok && currentIndexes[d.Name].Clustered == ix.Clustered {
+			p.ChangeIndexes = append(p.ChangeIndexes, ix)
+			return true
 		}
-		if d.Note || (d.Kind == "column" && handled[[2]string{d.Name, d.Attr}]) {
-			continue
+	case added && d.Kind == "column" && d.Attr == "":
+		if c, ok := want.columns[d.Name]; ok {
+			p.AddColumns = append(p.AddColumns, c)
+			return true
 		}
-		added := d.A != "" && d.B == ""
-		switch {
-		case d.Attr == "name" && d.Kind != "column":
-			p.RenameObjects = append(p.RenameObjects, ObjectRename{Kind: d.Kind, From: d.B, To: d.A})
-			continue
-		case d.Kind == "index" && d.Attr == "" && d.A != "" && d.B != "":
-			if ix, ok := indexes[d.Name]; ok && currentIndexes[d.Name].Clustered == ix.Clustered {
-				p.ChangeIndexes = append(p.ChangeIndexes, ix)
-				continue
-			}
-		case added && d.Kind == "column" && d.Attr == "":
-			if c, ok := cols[d.Name]; ok {
-				p.AddColumns = append(p.AddColumns, c)
-				continue
-			}
-		case added && d.Kind == "foreign key":
-			if fk, ok := fks[d.A]; ok {
-				p.AddForeignKeys = append(p.AddForeignKeys, fk)
-				continue
-			}
-		case added && d.Kind == "unique":
-			if u, ok := uniques[d.A]; ok {
-				p.AddUniques = append(p.AddUniques, u)
-				continue
-			}
-		case added && d.Kind == "check":
-			if ck, ok := checks[d.A]; ok {
-				p.AddChecks = append(p.AddChecks, ck)
-				continue
-			}
-		case added && d.Kind == "index":
-			if ix, ok := indexes[d.Name]; ok && d.Name != "" {
-				p.AddIndexes = append(p.AddIndexes, ix)
-				continue
-			}
+	case added && d.Kind == "foreign key":
+		if fk, ok := want.foreignKeys[d.A]; ok {
+			p.AddForeignKeys = append(p.AddForeignKeys, fk)
+			return true
 		}
-		p.Manual = append(p.Manual, d)
+	case added && d.Kind == "unique":
+		if u, ok := want.uniques[d.A]; ok {
+			p.AddUniques = append(p.AddUniques, u)
+			return true
+		}
+	case added && d.Kind == "check":
+		if ck, ok := want.checks[d.A]; ok {
+			p.AddChecks = append(p.AddChecks, ck)
+			return true
+		}
+	case added && d.Kind == "index":
+		if ix, ok := want.indexes[d.Name]; ok && d.Name != "" {
+			p.AddIndexes = append(p.AddIndexes, ix)
+			return true
+		}
 	}
-	// Renames come first in a script, so dependents are dropped and made again by their new names.
-	for col, dep := range p.Dependents {
-		p.Dependents[col] = dep.renamed(p.RenameObjects)
-	}
-	return p
+	return false
 }
 
 // dependentsOf finds what in table t uses column col.

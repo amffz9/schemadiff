@@ -372,7 +372,35 @@ func sqlType(yamlType string) (string, error) {
 // checks, then foreign keys, then a -- manual: comment for each difference left to a person.
 func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []string) {
 	var s sqlscript.Script
-	table, label := quote(t.Name), tableLabel(t)
+	renames(&s, t, p)
+	addColumns(&s, t, p.AddColumns)
+	modifyColumns(&s, t, p)
+	setDefaults(&s, t, p.SetDefaults)
+	addIndexes(&s, t, p)
+	table := quote(t.Name)
+	for _, u := range p.AddUniques {
+		s.Statement("%s", words("ALTER TABLE", table, "ADD", constraint(u.Name), "UNIQUE", columnList(u.Columns)))
+	}
+	for _, ck := range p.AddChecks {
+		s.Statement("ALTER TABLE %s ADD %s", table, checkSQL(ck))
+	}
+	// Foreign keys last, as one may need a unique key added above.
+	for _, fk := range p.AddForeignKeys {
+		if fk.Disabled {
+			s.Warn(tableLabel(t), "MySQL cannot disable one foreign key; it is added enabled")
+		}
+		s.Statement("%s", fkSQL(t, fk))
+	}
+	for _, m := range manual {
+		s.Manual(tableLabel(t), "%s", m)
+	}
+	return s.Result()
+}
+
+// renames renames columns, indexes and unique keys in place. MySQL cannot rename any other key
+// or constraint, so those stay with a person.
+func renames(s *sqlscript.Script, t model.Table, p diff.TablePlan) {
+	table := quote(t.Name)
 	for _, r := range p.Renames {
 		s.Statement("ALTER TABLE %s RENAME COLUMN %s TO %s", table, quote(r[0]), quote(r[1]))
 	}
@@ -381,31 +409,45 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		case "index", "unique":
 			s.Statement("ALTER TABLE %s RENAME INDEX %s TO %s", table, quote(r.From), quote(r.To))
 		default:
-			s.Manual(label, "rename %s %s to %s; MySQL cannot rename one in place", r.Kind, r.From, r.To)
+			s.Manual(tableLabel(t), "rename %s %s to %s; MySQL cannot rename one in place", r.Kind, r.From, r.To)
 		}
 	}
-	for _, c := range p.AddColumns {
+}
+
+// addColumns adds new columns.
+func addColumns(s *sqlscript.Script, t model.Table, cols []model.Column) {
+	label := tableLabel(t)
+	for _, c := range cols {
 		line, err := columnSQL(c)
 		if err != nil {
 			s.Warn(label, "column %s: %v", c.Name, err)
 			s.Manual(label, "add column %s: %v", c.Name, err)
 			continue
 		}
-		warnConversion(&s, label, c)
-		s.Statement("ALTER TABLE %s ADD COLUMN %s", table, line)
+		warnConversion(s, label, c)
+		s.Statement("ALTER TABLE %s ADD COLUMN %s", quote(t.Name), line)
 	}
+}
+
+// modifyColumns changes columns in place, where MySQL allows it given what uses them.
+func modifyColumns(s *sqlscript.Script, t model.Table, p diff.TablePlan) {
 	for _, c := range p.AlterColumns {
 		line, err := modifySQL(c)
 		if err == nil {
 			err = cannotModify(p.Dependents[c.Name])
 		}
 		if err != nil {
-			s.Manual(label, "change column %s: %v", c.Name, err)
+			s.Manual(tableLabel(t), "change column %s: %v", c.Name, err)
 			continue
 		}
-		s.Statement("ALTER TABLE %s MODIFY COLUMN %s", table, line)
+		s.Statement("ALTER TABLE %s MODIFY COLUMN %s", quote(t.Name), line)
 	}
-	for _, c := range p.SetDefaults {
+}
+
+// setDefaults sets or drops each column's default.
+func setDefaults(s *sqlscript.Script, t model.Table, cols []model.Column) {
+	table := quote(t.Name)
+	for _, c := range cols {
 		if c.Default == "" {
 			s.Statement("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", table, quote(c.Name))
 			continue
@@ -420,11 +462,17 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		// new default.
 		line, err := modifySQL(c)
 		if err != nil {
-			s.Manual(label, "set the default of %s: %v", c.Name, err)
+			s.Manual(tableLabel(t), "set the default of %s: %v", c.Name, err)
 			continue
 		}
 		s.Statement("ALTER TABLE %s MODIFY COLUMN %s", table, line)
 	}
+}
+
+// addIndexes adds new indexes and rebuilds changed ones. MySQL has no filtered index, so one
+// with a filter stays with a person.
+func addIndexes(s *sqlscript.Script, t model.Table, p diff.TablePlan) {
+	table, label := quote(t.Name), tableLabel(t)
 	for _, ix := range p.AddIndexes {
 		if ix.Filter != "" {
 			s.Manual(label, "index %s has a filter, which MySQL does not have", ix.Name)
@@ -440,23 +488,6 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		// In one statement, so a foreign key that needs the index is never left without one.
 		s.Statement("ALTER TABLE %s DROP INDEX %s, ADD %s", table, quote(ix.Name), indexDef(ix))
 	}
-	for _, u := range p.AddUniques {
-		s.Statement("%s", words("ALTER TABLE", table, "ADD", constraint(u.Name), "UNIQUE", columnList(u.Columns)))
-	}
-	for _, ck := range p.AddChecks {
-		s.Statement("ALTER TABLE %s ADD %s", table, checkSQL(ck))
-	}
-	// Foreign keys last, as one may need a unique key added above.
-	for _, fk := range p.AddForeignKeys {
-		if fk.Disabled {
-			s.Warn(label, "MySQL cannot disable one foreign key; it is added enabled")
-		}
-		s.Statement("%s", fkSQL(t, fk))
-	}
-	for _, m := range manual {
-		s.Manual(label, "%s", m)
-	}
-	return s.Result()
 }
 
 // cannotModify says why MODIFY COLUMN cannot change a column, given what uses it. MySQL keeps
