@@ -466,6 +466,9 @@ setup scripts stop hand-kept copies drifting.
    source's converts between them, with a warning for anything the other engine cannot hold.
 5. **v0.5, ALTER output.** `sql` for changed tables. Renames are marked with `was: old_name` on the
    column. Changes that need a table rebuild are printed as `-- manual:` comments, not attempted.
+   Started: for tables both sides have, `sql` writes `ADD` for new columns and `CREATE INDEX` for new
+   indexes, and every other difference is a `-- manual:` line. Nothing it writes drops or changes
+   data. Renames and type changes are next.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git

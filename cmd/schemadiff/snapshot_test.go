@@ -199,6 +199,29 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff narrowed to Customers: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
+	// The ALTER script for the copy, run there, brings it in line with the changed database.
+	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'CREATE INDEX IX_Orders_note ON sales.Orders (note)'"); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("sql test copy: exit %d\n%s", code, stderr.String())
+	}
+	alter := stdout.String()
+	if !strings.Contains(alter, "ALTER TABLE [sales].[Orders] ADD [note] nvarchar(50) NULL") ||
+		!strings.Contains(alter, "CREATE NONCLUSTERED INDEX [IX_Orders_note]") || strings.Contains(alter, "CREATE TABLE") {
+		t.Errorf("ALTER script:\n%s", alter)
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", alter); err != nil {
+		t.Fatalf("running the ALTER script: %v\n%s", err, alter)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Errorf("diff after the ALTER script: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
 	if *update {
 		os.RemoveAll(golden)
 	}

@@ -88,6 +88,11 @@ func TestMySQLCommands(t *testing.T) {
 	if want := "ShopTest.Customers: column name type: string(100) in snap, string(120) in shop"; !strings.Contains(out, want) {
 		t.Errorf("want %q in:\n%s", want, out)
 	}
+	// A changed type is left to a person.
+	if out := runOK(exitOK, "sql", "shop", "snap"); !strings.Contains(out,
+		"-- manual: Customers: column name type: string(120) in shop, string(100) in snap") {
+		t.Errorf("sql shop snap:\n%s", out)
+	}
 	var report struct {
 		A, B        string
 		Differences []struct{ Database, Table, What, A, B string }

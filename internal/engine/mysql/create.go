@@ -239,3 +239,42 @@ func sqlType(yamlType string) (string, error) {
 	}
 	return "", fmt.Errorf("unknown type %q", yamlType)
 }
+
+// AlterScript writes the steps that bring an existing table in line: ADD COLUMN for new columns
+// and CREATE INDEX for new indexes, then a -- manual: comment for each difference left to a person.
+func AlterScript(t model.Table, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+	var b strings.Builder
+	var warnings []string
+	for _, c := range addColumns {
+		line, err := columnSQL(c)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: column %s: %v", tableLabel(t), c.Name, err))
+			fmt.Fprintf(&b, "-- manual: %s: add column %s: %v\n", tableLabel(t), c.Name, err)
+			continue
+		}
+		fmt.Fprintf(&b, "ALTER TABLE %s ADD COLUMN %s;\n", quote(t.Name), line)
+	}
+	for _, ix := range addIndexes {
+		if ix.Filter != "" {
+			fmt.Fprintf(&b, "-- manual: %s: index %s has a filter, which MySQL does not have\n", tableLabel(t), ix.Name)
+			continue
+		}
+		var cols []string
+		for _, c := range ix.Columns {
+			if c.Descending {
+				cols = append(cols, quote(c.Name)+" DESC")
+			} else {
+				cols = append(cols, quote(c.Name))
+			}
+		}
+		kind := "CREATE INDEX "
+		if ix.Unique {
+			kind = "CREATE UNIQUE INDEX "
+		}
+		fmt.Fprintf(&b, "%s%s ON %s (%s);\n", kind, quote(ix.Name), quote(t.Name), strings.Join(cols, ", "))
+	}
+	for _, m := range manual {
+		fmt.Fprintf(&b, "-- manual: %s: %s\n", tableLabel(t), m)
+	}
+	return b.String(), warnings
+}

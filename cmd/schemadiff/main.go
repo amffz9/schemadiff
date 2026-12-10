@@ -31,7 +31,7 @@ const usage = `Usage:
   schemadiff diff SOURCE SOURCE     list what differs; a source is a connection or a folder
                                     [--db NAME]... [--schema NAME]... [--table PATTERN]...
                                     [--ignore-names] [--strict-order] [--extras] [--format text|json]
-  schemadiff sql SOURCE [TARGET]    print CREATE statements for the tables TARGET lacks, or for all
+  schemadiff sql SOURCE [TARGET]    print SQL that brings TARGET in line, or CREATEs everything
                                     [--db NAME]... [--engine sqlserver|mysql]
   schemadiff check FOLDER           list problems in a schema or snapshot folder's files
   schemadiff conntest CONNECTION    connect and list the databases the login can see

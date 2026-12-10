@@ -79,27 +79,7 @@ func CreateScript(tables []model.Table) (string, []string) {
 				used[strings.ToLower(name)] = true
 				warn(t, "an index without a name is created as %s", name)
 			}
-			var cols []string
-			for _, c := range ix.Columns {
-				if c.Descending {
-					cols = append(cols, quoteName(c.Name)+" DESC")
-				} else {
-					cols = append(cols, quoteName(c.Name))
-				}
-			}
-			stmt := "CREATE "
-			if ix.Unique {
-				stmt += "UNIQUE "
-			}
-			stmt += clustered(ix.Clustered) + " INDEX " + quoteName(name) + " ON " + qualified(t) +
-				" (" + strings.Join(cols, ", ") + ")"
-			if len(ix.Include) > 0 {
-				stmt += " INCLUDE " + columnList(ix.Include)
-			}
-			if ix.Filter != "" {
-				stmt += " WHERE " + ix.Filter
-			}
-			b.WriteString(stmt + ";\n")
+			b.WriteString(indexSQL(t, ix, name) + ";\n")
 		}
 		b.WriteString("\n")
 	}
@@ -273,4 +253,55 @@ func sqlType(yamlType string) (string, error) {
 		return orDefault("varbinary", "(max)"), nil
 	}
 	return "", fmt.Errorf("unknown type %q", yamlType)
+}
+
+// indexSQL writes the CREATE INDEX statement for an index, under the given name.
+func indexSQL(t model.Table, ix model.Index, name string) string {
+	var cols []string
+	for _, c := range ix.Columns {
+		if c.Descending {
+			cols = append(cols, quoteName(c.Name)+" DESC")
+		} else {
+			cols = append(cols, quoteName(c.Name))
+		}
+	}
+	stmt := "CREATE "
+	if ix.Unique {
+		stmt += "UNIQUE "
+	}
+	stmt += clustered(ix.Clustered) + " INDEX " + quoteName(name) + " ON " + qualified(t) +
+		" (" + strings.Join(cols, ", ") + ")"
+	if len(ix.Include) > 0 {
+		stmt += " INCLUDE " + columnList(ix.Include)
+	}
+	if ix.Filter != "" {
+		stmt += " WHERE " + ix.Filter
+	}
+	return stmt
+}
+
+// AlterScript writes the steps that bring an existing table in line: ADD for new columns and
+// CREATE INDEX for new indexes, then a -- manual: comment for each difference left to a person.
+func AlterScript(t model.Table, addColumns []model.Column, addIndexes []model.Index, manual []string) (string, []string) {
+	var b strings.Builder
+	var warnings []string
+	for _, c := range addColumns {
+		line, err := columnSQL(c)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: column %s: %v", qualified(t), c.Name, err))
+			fmt.Fprintf(&b, "-- manual: %s: add column %s: %v\n", qualified(t), c.Name, err)
+			continue
+		}
+		if !c.Nullable && c.Default == "" && c.Identity == nil && c.Computed == "" {
+			warnings = append(warnings, fmt.Sprintf("%s: column %s is not null without a default, so adding it fails if the table has rows", qualified(t), c.Name))
+		}
+		fmt.Fprintf(&b, "ALTER TABLE %s ADD %s;\n", qualified(t), line)
+	}
+	for _, ix := range addIndexes {
+		b.WriteString(indexSQL(t, ix, ix.Name) + ";\n")
+	}
+	for _, m := range manual {
+		fmt.Fprintf(&b, "-- manual: %s: %s\n", qualified(t), m)
+	}
+	return b.String(), warnings
 }

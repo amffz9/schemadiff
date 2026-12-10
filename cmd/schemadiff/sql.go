@@ -5,8 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"github.com/amffz9/schemadiff/internal/diff"
 	"github.com/amffz9/schemadiff/internal/engine/mysql"
 	"github.com/amffz9/schemadiff/internal/engine/sqlserver"
 	"github.com/amffz9/schemadiff/internal/model"
@@ -69,11 +71,11 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		*engine = engines[0]
 	}
-	createScript := sqlserver.CreateScript
+	createScript, alterScript := sqlserver.CreateScript, sqlserver.AlterScript
 	switch *engine {
 	case "sqlserver":
 	case "mysql":
-		createScript = mysql.CreateScript
+		createScript, alterScript = mysql.CreateScript, mysql.AlterScript
 	default:
 		fmt.Fprintf(stderr, "schemadiff: no SQL for engine %q; choose sqlserver or mysql\n", *engine)
 		return exitError
@@ -83,34 +85,60 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 	} else {
 		narrow(chosen, from)
 	}
-	differing := 0
+	manualSteps := 0
 	for _, name := range sortedNames(from.dbs) {
 		tables := from.dbs[name].Tables
+		var b strings.Builder
+		var warnings []string
 		if target != nil {
-			have := map[string]bool{}
+			have := map[string]model.Table{}
 			for _, t := range target.dbs[name].Tables {
-				have[t.Schema+"."+t.Name] = true
+				have[t.Schema+"."+t.Name] = t
 			}
 			var missing []model.Table
 			for _, t := range tables {
-				if !have[t.Schema+"."+t.Name] {
+				current, ok := have[t.Schema+"."+t.Name]
+				if !ok {
 					missing = append(missing, t)
+					continue
 				}
+				p := diff.Plan(t, current, diff.Options{})
+				var manual []string
+				for _, d := range p.Manual {
+					manual = append(manual, describeStep(d, from.label, target.label))
+				}
+				manualSteps += len(manual)
+				script, w := alterScript(t, p.AddColumns, p.AddIndexes, manual)
+				b.WriteString(script)
+				warnings = append(warnings, w...)
 			}
-			differing += len(tables) - len(missing)
 			tables = missing
 		}
-		if len(tables) == 0 {
-			continue
+		if len(tables) > 0 {
+			script, w := createScript(tables)
+			b.WriteString(script)
+			warnings = append(warnings, w...)
 		}
-		script, warnings := createScript(tables)
-		fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, script)
+		if b.Len() > 0 {
+			fmt.Fprintf(stdout, "-- Database %s\n\n%s", name, b.String())
+		}
 		for _, w := range warnings {
 			fmt.Fprintf(stderr, "warning: %s.%s\n", name, w)
 		}
 	}
-	if target != nil && differing > 0 {
-		fmt.Fprintf(stderr, "Only new tables are written; ALTER for tables both sides have comes later. schemadiff diff lists what differs.\n")
+	if manualSteps > 0 {
+		fmt.Fprintf(stderr, "%d differences need a person; they are the -- manual: lines.\n", manualSteps)
 	}
 	return exitOK
+}
+
+// describeStep says what a manual step is, in the words diff uses.
+func describeStep(d diff.Difference, from, to string) string {
+	switch {
+	case d.B == "":
+		return fmt.Sprintf("%s only in %s: %s", d.What, from, d.A)
+	case d.A == "":
+		return fmt.Sprintf("%s only in %s: %s", d.What, to, d.B)
+	}
+	return fmt.Sprintf("%s: %s in %s, %s in %s", d.What, d.A, from, d.B, to)
 }
