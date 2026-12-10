@@ -11,6 +11,12 @@ import (
 // ReadTableFile reads one table's file. schema is the table's schema, which comes from the file's
 // folder. Unknown keys and words are errors, reported with their line.
 func ReadTableFile(data []byte, schema string) (model.Table, error) {
+	return readTable(data, schema, nil)
+}
+
+// readTable reads a table file. types holds the project's own types from its manifest, which a
+// column's type may name.
+func readTable(data []byte, schema string, types map[string]string) (model.Table, error) {
 	var doc yaml.Node
 	if err := yaml.Load(data, &doc); err != nil {
 		return model.Table{}, err
@@ -22,7 +28,7 @@ func ReadTableFile(data []byte, schema string) (model.Table, error) {
 	if root.Kind != yaml.MappingNode {
 		return model.Table{}, fmt.Errorf("line %d: a table file must be a mapping", root.Line)
 	}
-	r := tableReader{t: model.Table{Schema: schema}}
+	r := tableReader{t: model.Table{Schema: schema}, types: types}
 	if err := r.read(root); err != nil {
 		return model.Table{}, err
 	}
@@ -30,7 +36,8 @@ func ReadTableFile(data []byte, schema string) (model.Table, error) {
 }
 
 type tableReader struct {
-	t model.Table
+	t     model.Table
+	types map[string]string
 }
 
 func errAt(n *yaml.Node, format string, args ...any) error {
@@ -156,6 +163,10 @@ func (r *tableReader) columnLine(col *model.Column, n *yaml.Node) error {
 	words := splitWords(n.Value)
 	if len(words) == 0 {
 		return errAt(n, "column %s has no type", col.Name)
+	}
+	if def, ok := r.types[words[0]]; ok {
+		// A project type stands for its definition, words and all.
+		words = append(splitWords(def), words[1:]...)
 	}
 	col.Type, words = typeWords(words)
 	for len(words) > 0 {

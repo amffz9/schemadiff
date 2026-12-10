@@ -26,6 +26,7 @@ const (
 const usage = `Usage:
   schemadiff snapshot CONNECTION --out DIR [--db NAME]...
                                     write the structure of a connection's databases as YAML
+  schemadiff check FOLDER           list problems in a schema or snapshot folder's files
   schemadiff conntest CONNECTION    connect and list the databases the login can see
   schemadiff version                print the version
 
@@ -44,6 +45,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "snapshot":
 		return snapshot(args[1:], stdout, stderr)
+	case "check":
+		return check(args[1:], stdout, stderr)
 	case "conntest":
 		return connTest(args[1:], stdout, stderr)
 	case "version", "--version":

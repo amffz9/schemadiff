@@ -59,7 +59,7 @@ Four commands; every one takes its sources the same way.
 - Output is readable text by default; `--format json` is for other tools.
 - Exit codes are the same for every command: 0 means success with no differences, 1 means
   differences were found, 2 means an error, including missing permissions. A git hook should treat
-  1 as a warning.
+  1 as a warning. For `check`, 1 means it found an error in the files; warnings alone leave it at 0.
 - A dropped column and an added column of the same type are reported as a possible rename.
 
 ## Scope and config

@@ -117,6 +117,13 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("message: %q", stderr.String())
 	}
 
+	// What snapshot writes, check reads without a problem.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"check", "snap"}, &stdout, &stderr); code != exitOK || stdout.Len() > 0 {
+		t.Errorf("check of the snapshot: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+
 	if *update {
 		os.RemoveAll(golden)
 	}
@@ -158,4 +165,27 @@ func execRetry(ctx context.Context, db *sql.DB, query string) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	return err
+}
+
+func TestCheckCommand(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"_schema.yaml":          "format: 1\nengines: [sqlserver]\n",
+		"Sales/dbo/Orders.yaml": "table: Orders\ncolumns:\n  id: int pk\n  total: mony\n",
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"check", dir}, &stdout, &stderr)
+	if code != exitFound || !strings.Contains(stdout.String(), `unknown type "mony"`) {
+		t.Errorf("exit %d, output %q", code, stdout.String())
+	}
+	if code := run([]string{"check", t.TempDir()}, &stdout, &stderr); code != exitError {
+		t.Errorf("check of a folder without a manifest: exit %d, want %d", code, exitError)
+	}
 }
