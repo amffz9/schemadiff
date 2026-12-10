@@ -84,3 +84,33 @@ func TestWrapScript(t *testing.T) {
 		t.Errorf("WrapScript:\n%s", got)
 	}
 }
+
+func TestAlterScriptRebuildsDependents(t *testing.T) {
+	tbl := model.Table{Schema: "dbo", Name: "T"}
+	ix := model.Index{Name: "IX_ab", Columns: []model.IndexColumn{{Name: "a"}, {Name: "b"}}}
+	p := diff.TablePlan{
+		AlterColumns: []model.Column{{Name: "a", Type: "string(20)"}, {Name: "b", Type: "string(20)"},
+			{Name: "id", Type: "bigint"}, {Name: "c", Type: "string(20)"}},
+		Dependents: map[string]diff.Dependents{
+			"a":  {Indexes: []model.Index{ix}, Default: "('x')", RestoreDefault: true},
+			"b":  {Indexes: []model.Index{ix}},
+			"id": {PrimaryKey: true},
+			"c":  {Checks: []model.Check{{Name: model.Name{Generated: true}, Expression: "c <> ''"}}},
+		},
+	}
+	got, _ := AlterScript(tbl, p, nil)
+	for _, want := range []string{
+		"-- manual: [dbo].[T]: change column id to bigint NOT NULL: it is in the primary key",
+		"-- manual: [dbo].[T]: change column c to nvarchar(20) NOT NULL: something that uses it has a name only the live database knows",
+		"ALTER TABLE [dbo].[T] ALTER COLUMN [a] nvarchar(20) NOT NULL;\nALTER TABLE [dbo].[T] ALTER COLUMN [b] nvarchar(20) NOT NULL;\n" +
+			"ALTER TABLE [dbo].[T] ADD DEFAULT (('x')) FOR [a];\nCREATE NONCLUSTERED INDEX [IX_ab]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+	// The index both columns use is dropped and made once.
+	if strings.Count(got, "DROP INDEX [IX_ab]") != 1 || strings.Count(got, "CREATE NONCLUSTERED INDEX [IX_ab]") != 1 {
+		t.Errorf("shared index:\n%s", got)
+	}
+}

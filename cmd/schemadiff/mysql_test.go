@@ -98,9 +98,10 @@ func TestMySQLCommands(t *testing.T) {
 	if want := "ShopTest.Customers: column name type: string(100) in snap, string(120) in shop"; !strings.Contains(out, want) {
 		t.Errorf("want %q in:\n%s", want, out)
 	}
-	// A changed type is left to a person.
+	// Widening a column of a snapshot is left to a person: only a live database gives its
+	// character set, which MODIFY COLUMN must restate.
 	if out := runOK(exitOK, "sql", "shop", "snap"); !strings.Contains(out,
-		"-- manual: Customers: column name type: string(120) in shop, string(100) in snap") {
+		"-- manual: Customers: change column name: restating it needs its character set") {
 		t.Errorf("sql shop snap:\n%s", out)
 	}
 	if out := runOK(exitOK, "sql", "snap", "shop", "--table", "orders"); out != "" {
@@ -176,6 +177,9 @@ func TestMySQLCommands(t *testing.T) {
 	for _, round := range []struct{ file, from, to, want string }{
 		{"Customers.yaml", "points: mysql:int unsigned not null default 0", "points: mysql:int unsigned not null default 5",
 			"ALTER COLUMN `points` SET DEFAULT 5"},
+		// A column with a unique key on it is widened in place; MySQL keeps the key.
+		{"Customers.yaml", "code: string(20) not null unique", "code: string(40) not null unique",
+			"MODIFY COLUMN `code` varchar(40) COLLATE utf8mb4_0900_ai_ci NOT NULL"},
 		// Widening keeps the column's character set, which the type alone does not say.
 		{"Customers.yaml", "note: string(50) 8bit not null collate", "note: string(80) 8bit collate",
 			"MODIFY COLUMN `note` varchar(80) COLLATE cp1251_general_ci NULL"},
@@ -197,6 +201,11 @@ func TestMySQLCommands(t *testing.T) {
 			t.Fatalf("%s lacks %q:\n%s", round.file, round.from, base)
 		}
 		content := strings.Replace(string(base), round.from, round.to, 1)
+		if round.file == "Customers.yaml" {
+			// Customers rounds build on one another; a later one would otherwise narrow a column
+			// an earlier one widened.
+			customers = []byte(content)
+		}
 		if err := os.WriteFile(filepath.Join("schema", "ShopTest", round.file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}

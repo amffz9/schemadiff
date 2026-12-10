@@ -264,6 +264,9 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 	}
 	for _, c := range p.AlterColumns {
 		line, err := modifySQL(c)
+		if err == nil {
+			err = cannotModify(p.Dependents[c.Name])
+		}
 		if err != nil {
 			s.Manual(label, "change column %s: %v", c.Name, err)
 			continue
@@ -322,6 +325,21 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		s.Manual(label, "%s", m)
 	}
 	return s.Result()
+}
+
+// cannotModify says why MODIFY COLUMN cannot change a column, given what uses it. MySQL keeps
+// indexes, keys and checks through the change itself, but refuses to change a column on either end
+// of a foreign key, and a computed column that uses it is for a person to look at.
+func cannotModify(dep diff.Dependents) error {
+	switch {
+	case len(dep.ForeignKeys) > 0:
+		return fmt.Errorf("a foreign key of the table uses it")
+	case dep.Referenced:
+		return fmt.Errorf("a foreign key references it")
+	case len(dep.Computed) > 0:
+		return fmt.Errorf("computed column %s uses it", strings.Join(dep.Computed, ", "))
+	}
+	return nil
 }
 
 // fkSQL writes the ALTER TABLE statement that adds a foreign key.

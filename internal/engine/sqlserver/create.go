@@ -168,6 +168,13 @@ func columnSQL(c model.Column) (string, error) {
 	), nil
 }
 
+// alterColumnSQL writes a column as ALTER COLUMN takes it: without its default, which is a
+// constraint of its own that the script drops and adds apart from the column.
+func alterColumnSQL(c model.Column) (string, error) {
+	c.Default = ""
+	return columnSQL(c)
+}
+
 // defaultSQL turns the format's portable words into SQL Server's: now becomes the current time
 // in the column's own type, and true and false become 1 and 0.
 func defaultSQL(expr, typ string) string {
@@ -304,17 +311,9 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		}
 		s.Statement("ALTER TABLE %s ADD %s", table, line)
 	}
-	for _, c := range p.AlterColumns {
-		line, err := columnSQL(c)
-		if err != nil {
-			s.Manual(table, "change column %s: %v", c.Name, err)
-			continue
-		}
-		s.Statement("ALTER TABLE %s ALTER COLUMN %s", table, line)
-	}
+	alterColumns(&s, t, p)
 	for _, c := range p.SetDefaults {
-		lookup := fmt.Sprintf(dropDefault, sqlString(table), sqlString(c.Name))
-		s.Statement("EXEC(N'%s')", sqlString(lookup))
+		dropDefaultOf(&s, t, c.Name)
 		if c.Default != "" {
 			typ, _ := sqlType(c.Type)
 			s.Statement("ALTER TABLE %s ADD DEFAULT (%s) FOR %s", table, defaultSQL(c.Default, typ), quoteName(c.Name))
@@ -327,26 +326,203 @@ func AlterScript(t model.Table, p diff.TablePlan, manual []string) (string, []st
 		s.Statement("%s WITH (DROP_EXISTING = ON)", indexSQL(t, ix, ix.Name))
 	}
 	for _, u := range p.AddUniques {
-		s.Statement("%s", words("ALTER TABLE", table, "ADD", constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
+		addUnique(&s, t, u)
 	}
-	// A disabled check is added without checking the rows, then switched off.
 	for _, ck := range p.AddChecks {
-		s.Statement("%s", words("ALTER TABLE", table, when(ck.Disabled, "WITH NOCHECK"), "ADD", constraint(ck.Name), "CHECK ("+ck.Expression+")"))
-		if ck.Disabled {
-			disable(&s, t, "check", ck.Name, "added")
-		}
+		addCheck(&s, t, ck)
 	}
 	// Foreign keys last, as one may need a unique constraint added above.
 	for _, fk := range p.AddForeignKeys {
-		s.Statement("%s", fkSQL(t, fk))
-		if fk.Disabled {
-			disable(&s, t, "foreign key", fk.Name, "added")
-		}
+		addForeignKey(&s, t, fk)
 	}
 	for _, m := range manual {
 		s.Manual(table, "%s", m)
 	}
 	return s.Result()
+}
+
+// columnChange is one column to change in place, with what uses it.
+type columnChange struct {
+	col  model.Column
+	line string
+	dep  diff.Dependents
+}
+
+// alterColumns changes the columns of the plan in place. SQL Server will not change a column that a
+// key, index, check or default uses, so the script drops those first and makes them again after.
+func alterColumns(s *sqlscript.Script, t model.Table, p diff.TablePlan) {
+	changes := rebuildable(s, t, p)
+	dropDependents(s, t, changes)
+	for _, ch := range changes {
+		s.Statement("ALTER TABLE %s ALTER COLUMN %s", qualified(t), ch.line)
+	}
+	restoreDependents(s, t, changes)
+}
+
+// rebuildable lists the column changes the script can make, and writes a manual line for each it
+// cannot: a column in the primary key, used by a computed column or referenced by a foreign key
+// stays with a person, as those reach into other tables.
+func rebuildable(s *sqlscript.Script, t model.Table, p diff.TablePlan) []columnChange {
+	var changes []columnChange
+	for _, c := range p.AlterColumns {
+		line, err := alterColumnSQL(c)
+		if err != nil {
+			s.Manual(qualified(t), "change column %s: %v", c.Name, err)
+			continue
+		}
+		dep := p.Dependents[c.Name]
+		if why := cannotRebuild(dep); why != "" {
+			typ, _ := sqlType(c.Type)
+			s.Manual(qualified(t), "change column %s to %s %s: %s", c.Name, typ, nullability(c.Nullable), why)
+			continue
+		}
+		changes = append(changes, columnChange{c, line, dep})
+	}
+	return changes
+}
+
+// seen remembers keys, so an object that several columns use is dropped or made only once.
+type seen map[string]bool
+
+// first reports whether key is new, and remembers it.
+func (m seen) first(key string) bool {
+	if m[key] {
+		return false
+	}
+	m[key] = true
+	return true
+}
+
+// dropDependents drops what uses the changing columns: foreign keys, checks and unique constraints
+// first, then indexes, then defaults.
+func dropDependents(s *sqlscript.Script, t model.Table, changes []columnChange) {
+	table := qualified(t)
+	done := seen{}
+	dropConstraint := func(n model.Name) {
+		if done.first("c" + n.Name) {
+			s.Statement("ALTER TABLE %s DROP CONSTRAINT %s", table, quoteName(n.Name))
+		}
+	}
+	for _, ch := range changes {
+		for _, fk := range ch.dep.ForeignKeys {
+			dropConstraint(fk.Name)
+		}
+		for _, ck := range ch.dep.Checks {
+			dropConstraint(ck.Name)
+		}
+		for _, u := range ch.dep.Uniques {
+			dropConstraint(u.Name)
+		}
+		for _, ix := range ch.dep.Indexes {
+			if done.first("i" + ix.Name) {
+				s.Statement("DROP INDEX %s ON %s", quoteName(ix.Name), table)
+			}
+		}
+		if ch.dep.Default != "" {
+			dropDefaultOf(s, t, ch.col.Name)
+		}
+	}
+}
+
+// restoreDependents makes again what dropDependents dropped, in the reverse order, so each finds
+// what it needs: defaults, indexes, unique constraints and checks, then foreign keys.
+func restoreDependents(s *sqlscript.Script, t model.Table, changes []columnChange) {
+	done := seen{}
+	for _, ch := range changes {
+		if ch.dep.RestoreDefault {
+			typ, _ := sqlType(ch.col.Type)
+			s.Statement("%s", words("ALTER TABLE", qualified(t), "ADD", constraint(ch.dep.DefaultName),
+				"DEFAULT ("+defaultSQL(ch.dep.Default, typ)+")", "FOR", quoteName(ch.col.Name)))
+		}
+	}
+	for _, ch := range changes {
+		for _, ix := range ch.dep.Indexes {
+			if done.first("i" + ix.Name) {
+				s.Statement("%s", indexSQL(t, ix, ix.Name))
+			}
+		}
+	}
+	for _, ch := range changes {
+		for _, u := range ch.dep.Uniques {
+			if done.first("c" + u.Name.Name) {
+				addUnique(s, t, u)
+			}
+		}
+		for _, ck := range ch.dep.Checks {
+			if done.first("c" + ck.Name.Name) {
+				addCheck(s, t, ck)
+			}
+		}
+	}
+	for _, ch := range changes {
+		for _, fk := range ch.dep.ForeignKeys {
+			if done.first("c" + fk.Name.Name) {
+				addForeignKey(s, t, fk)
+			}
+		}
+	}
+}
+
+// cannotRebuild says why a changed column's dependents cannot be dropped and made again around the
+// change, or returns nothing when they can.
+func cannotRebuild(dep diff.Dependents) string {
+	switch {
+	case dep.PrimaryKey:
+		return "it is in the primary key"
+	case dep.Referenced:
+		return "a foreign key references it"
+	case len(dep.Computed) > 0:
+		return "computed column " + strings.Join(dep.Computed, ", ") + " uses it"
+	}
+	for _, n := range dependentNames(dep) {
+		if n == "" {
+			return "something that uses it has a name only the live database knows; compare against the live database"
+		}
+	}
+	return ""
+}
+
+// dependentNames lists the names of the keys, indexes and constraints that use a column.
+func dependentNames(dep diff.Dependents) []string {
+	var names []string
+	for _, u := range dep.Uniques {
+		names = append(names, u.Name.Name)
+	}
+	for _, ck := range dep.Checks {
+		names = append(names, ck.Name.Name)
+	}
+	for _, fk := range dep.ForeignKeys {
+		names = append(names, fk.Name.Name)
+	}
+	for _, ix := range dep.Indexes {
+		names = append(names, ix.Name)
+	}
+	return names
+}
+
+// dropDefaultOf drops a column's default, looking up its name when the script runs.
+func dropDefaultOf(s *sqlscript.Script, t model.Table, column string) {
+	lookup := fmt.Sprintf(dropDefault, sqlString(qualified(t)), sqlString(column))
+	s.Statement("EXEC(N'%s')", sqlString(lookup))
+}
+
+func addUnique(s *sqlscript.Script, t model.Table, u model.Key) {
+	s.Statement("%s", words("ALTER TABLE", qualified(t), "ADD", constraint(u.Name), "UNIQUE", clustered(u.Clustered), columnList(u.Columns)))
+}
+
+// addCheck adds a check; a disabled one is added without checking the rows, then switched off.
+func addCheck(s *sqlscript.Script, t model.Table, ck model.Check) {
+	s.Statement("%s", words("ALTER TABLE", qualified(t), when(ck.Disabled, "WITH NOCHECK"), "ADD", constraint(ck.Name), "CHECK ("+ck.Expression+")"))
+	if ck.Disabled {
+		disable(s, t, "check", ck.Name, "added")
+	}
+}
+
+func addForeignKey(s *sqlscript.Script, t model.Table, fk model.ForeignKey) {
+	s.Statement("%s", fkSQL(t, fk))
+	if fk.Disabled {
+		disable(s, t, "foreign key", fk.Name, "added")
+	}
 }
 
 // fkSQL writes the ALTER TABLE statement that adds a foreign key. A disabled one is added

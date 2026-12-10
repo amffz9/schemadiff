@@ -108,6 +108,9 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 			for _, t := range filter.Apply(target.dbs[name]).Tables {
 				have[t.Schema+"."+t.Name] = t
 			}
+			// Every table of the target counts here, filtered or not: a column another table's
+			// foreign key references cannot simply be dropped and made again.
+			referenced := referencedColumns(target.dbs[name])
 			var missing []model.Table
 			for _, t := range tables {
 				current, ok := have[t.Schema+"."+t.Name]
@@ -115,7 +118,7 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 					missing = append(missing, t)
 					continue
 				}
-				p := diff.Plan(t, current, diff.Options{})
+				p := diff.Plan(t, current, diff.Options{}, referenced[t.Schema+"."+t.Name])
 				var manual []string
 				for _, d := range p.Manual {
 					manual = append(manual, describeStep(d, from.label, target.label))
@@ -190,4 +193,26 @@ func describeStep(d diff.Difference, from, to string) string {
 		return fmt.Sprintf("%s only in %s: %s", d.What, to, d.B)
 	}
 	return fmt.Sprintf("%s: %s in %s, %s in %s", d.What, d.A, from, d.B, to)
+}
+
+// referencedColumns maps each table, by schema.table, to its columns that foreign keys in the
+// database reference.
+func referencedColumns(db model.Database) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, t := range db.Tables {
+		for _, fk := range t.ForeignKeys {
+			schema := fk.RefSchema
+			if schema == "" {
+				schema = t.Schema
+			}
+			key := schema + "." + fk.RefTable
+			if out[key] == nil {
+				out[key] = map[string]bool{}
+			}
+			for _, c := range fk.RefColumns {
+				out[key][c] = true
+			}
+		}
+	}
+	return out
 }

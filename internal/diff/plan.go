@@ -2,6 +2,7 @@ package diff
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,10 +15,14 @@ type TablePlan struct {
 	// Renames are [old, new] column names, from the columns a written schema marks with was.
 	Renames    [][2]string
 	AddColumns []model.Column
-	// AlterColumns are columns to change in place: only a wider type or allowing nulls, on a
-	// column nothing else depends on, so no data can be lost.
+	// AlterColumns are columns to change in place: only a wider type or allowing nulls, so no data
+	// can be lost.
 	AlterColumns []model.Column
-	AddIndexes   []model.Index
+	// Dependents lists, by column name, what in the current table uses a column of AlterColumns.
+	// Each engine decides what it must drop and make again around the change, and what it leaves
+	// to a person.
+	Dependents map[string]Dependents
+	AddIndexes []model.Index
 	// ChangeIndexes are indexes both sides name, with the desired definition; rebuilding an index
 	// loses no data.
 	ChangeIndexes []model.Index
@@ -37,8 +42,34 @@ type TablePlan struct {
 	Manual []Difference
 }
 
-// Plan works out how to bring table current to desired.
-func Plan(desired, current model.Table, opts Options) TablePlan {
+// Dependents are what in a table uses one of its columns.
+type Dependents struct {
+	PrimaryKey  bool
+	Uniques     []model.Key
+	Indexes     []model.Index
+	Checks      []model.Check
+	ForeignKeys []model.ForeignKey
+	// Computed names the computed columns whose expression uses the column.
+	Computed []string
+	// Default is the column's current default, empty for none, and DefaultName its name.
+	Default     string
+	DefaultName model.Name
+	// RestoreDefault is true when the plan leaves the default as it is, so a script that drops it
+	// to change the column must make it again.
+	RestoreDefault bool
+	// Referenced is true when a foreign key, of this table or another, references the column.
+	Referenced bool
+}
+
+// Any reports whether anything uses the column.
+func (d Dependents) Any() bool {
+	return d.PrimaryKey || len(d.Uniques)+len(d.Indexes)+len(d.Checks)+len(d.ForeignKeys)+len(d.Computed) > 0 ||
+		d.Default != "" || d.Referenced
+}
+
+// Plan works out how to bring table current to desired. referenced holds the columns of current
+// that foreign keys reference, from any table of its database.
+func Plan(desired, current model.Table, opts Options, referenced map[string]bool) TablePlan {
 	var p TablePlan
 	have := map[string]bool{}
 	for _, c := range current.Columns {
@@ -77,6 +108,14 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 		p.AlterColumns = append(p.AlterColumns, c)
 		handled[[2]string{c.Name, "type"}] = true
 		handled[[2]string{c.Name, "nullable"}] = true
+		dep := dependentsOf(current, c.Name, referenced)
+		dep.RestoreDefault = dep.Default != "" && !handled[[2]string{c.Name, "default"}]
+		if dep.Any() {
+			if p.Dependents == nil {
+				p.Dependents = map[string]Dependents{}
+			}
+			p.Dependents[c.Name] = dep
+		}
 	}
 	cols := map[string]model.Column{}
 	for _, c := range desired.Columns {
@@ -152,7 +191,89 @@ func Plan(desired, current model.Table, opts Options) TablePlan {
 		}
 		p.Manual = append(p.Manual, d)
 	}
+	// Renames come first in a script, so dependents are dropped and made again by their new names.
+	for col, dep := range p.Dependents {
+		p.Dependents[col] = dep.renamed(p.RenameObjects)
+	}
 	return p
+}
+
+// dependentsOf finds what in table t uses column col.
+func dependentsOf(t model.Table, col string, referenced map[string]bool) Dependents {
+	d := Dependents{Referenced: referenced[col]}
+	uses := func(e string) bool {
+		for _, w := range nameWord.FindAllString(normExpr(e), -1) {
+			if w == strings.ToLower(col) {
+				return true
+			}
+		}
+		return false
+	}
+	d.PrimaryKey = t.PrimaryKey != nil && slices.Contains(t.PrimaryKey.Columns, col)
+	for _, u := range t.Uniques {
+		if slices.Contains(u.Columns, col) {
+			d.Uniques = append(d.Uniques, u)
+		}
+	}
+	for _, ix := range t.Indexes {
+		in := slices.Contains(ix.Include, col) || uses(ix.Filter)
+		for _, c := range ix.Columns {
+			in = in || c.Name == col
+		}
+		if in {
+			d.Indexes = append(d.Indexes, ix)
+		}
+	}
+	for _, ck := range t.Checks {
+		if ck.Column == col || uses(ck.Expression) {
+			d.Checks = append(d.Checks, ck)
+		}
+	}
+	for _, fk := range t.ForeignKeys {
+		if slices.Contains(fk.Columns, col) {
+			d.ForeignKeys = append(d.ForeignKeys, fk)
+		}
+		if fk.RefTable == t.Name && (fk.RefSchema == t.Schema || fk.RefSchema == "") && slices.Contains(fk.RefColumns, col) {
+			d.Referenced = true
+		}
+	}
+	for _, c := range t.Columns {
+		if c.Name == col {
+			d.Default, d.DefaultName = c.Default, c.DefaultName
+		} else if c.Computed != "" && uses(c.Computed) {
+			d.Computed = append(d.Computed, c.Name)
+		}
+	}
+	return d
+}
+
+// renamed gives the dependents the names the renames give them.
+func (d Dependents) renamed(renames []ObjectRename) Dependents {
+	to := func(kind string, n model.Name) model.Name {
+		for _, r := range renames {
+			if r.Kind == kind && r.From == n.Name {
+				n.Name = r.To
+			}
+		}
+		return n
+	}
+	d.Uniques = slices.Clone(d.Uniques)
+	for i := range d.Uniques {
+		d.Uniques[i].Name = to("unique", d.Uniques[i].Name)
+	}
+	d.Checks = slices.Clone(d.Checks)
+	for i := range d.Checks {
+		d.Checks[i].Name = to("check", d.Checks[i].Name)
+	}
+	d.ForeignKeys = slices.Clone(d.ForeignKeys)
+	for i := range d.ForeignKeys {
+		d.ForeignKeys[i].Name = to("foreign key", d.ForeignKeys[i].Name)
+	}
+	d.Indexes = slices.Clone(d.Indexes)
+	for i := range d.Indexes {
+		d.Indexes[i].Name = to("index", model.Name{Name: d.Indexes[i].Name}).Name
+	}
+	return d
 }
 
 // isWordByte reports whether c can be part of a bare name, in any letter case.
@@ -303,9 +424,8 @@ func renameInExpr(e, from, to string) string {
 }
 
 // safeChanges lists the desired columns whose only differences from current are a wider type or
-// allowing nulls, and that no key, index, check or default depends on.
+// allowing nulls.
 func safeChanges(desired, current model.Table) []model.Column {
-	used := usedColumns(current)
 	have := map[string]model.Column{}
 	for _, c := range current.Columns {
 		have[c.Name] = c
@@ -313,7 +433,7 @@ func safeChanges(desired, current model.Table) []model.Column {
 	var out []model.Column
 	for _, d := range desired.Columns {
 		c, ok := have[d.Name]
-		if !ok || used[d.Name] || c.Default != "" || d.Default != "" || c.Identity != nil || d.Identity != nil ||
+		if !ok || c.Identity != nil || d.Identity != nil ||
 			c.Computed != "" || d.Computed != "" || c.Collation != d.Collation {
 			continue
 		}
@@ -331,60 +451,6 @@ func safeChanges(desired, current model.Table) []model.Column {
 		}
 	}
 	return out
-}
-
-// usedColumns are the columns a key, index, foreign key, check or computed column of the table
-// names.
-func usedColumns(t model.Table) map[string]bool {
-	used := map[string]bool{}
-	mark := func(names []string) {
-		for _, n := range names {
-			used[n] = true
-		}
-	}
-	if t.PrimaryKey != nil {
-		mark(t.PrimaryKey.Columns)
-	}
-	for _, u := range t.Uniques {
-		mark(u.Columns)
-	}
-	for _, fk := range t.ForeignKeys {
-		mark(fk.Columns)
-	}
-	for _, ix := range t.Indexes {
-		for _, c := range ix.Columns {
-			used[c.Name] = true
-		}
-		mark(ix.Include)
-	}
-	for _, fk := range t.ForeignKeys {
-		if fk.RefTable == t.Name && (fk.RefSchema == t.Schema || fk.RefSchema == "") {
-			mark(fk.RefColumns)
-		}
-	}
-	exprs := []string{}
-	for _, ck := range t.Checks {
-		used[ck.Column] = true
-		exprs = append(exprs, ck.Expression)
-	}
-	for _, c := range t.Columns {
-		exprs = append(exprs, c.Computed)
-	}
-	for _, ix := range t.Indexes {
-		exprs = append(exprs, ix.Filter)
-	}
-	words := map[string]bool{}
-	for _, e := range exprs {
-		for _, w := range nameWord.FindAllString(normExpr(e), -1) {
-			words[w] = true
-		}
-	}
-	for _, c := range t.Columns {
-		if words[strings.ToLower(c.Name)] {
-			used[c.Name] = true
-		}
-	}
-	return used
 }
 
 // nameWord is a name as it appears in a normalized expression.

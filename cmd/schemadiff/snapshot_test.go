@@ -200,140 +200,44 @@ func TestSnapshotCommand(t *testing.T) {
 		t.Errorf("diff narrowed to Customers: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
-	// The ALTER script for the copy, run there, brings it in line with the changed database.
-	for _, stmt := range []string{"CREATE INDEX IX_Orders_note ON sales.Orders (note)", "ALTER TABLE sales.Orders ADD memo nvarchar(20) NULL"} {
-		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
-			t.Fatal(err)
-		}
+	// Each round changes SnapTest; the ALTER script sql writes for the copy, run there, brings it in
+	// line again.
+	alter := alterRound(t, db, []string{"CREATE INDEX IX_Orders_note ON sales.Orders (note)", "ALTER TABLE sales.Orders ADD memo nvarchar(20) NULL"},
+		"ALTER TABLE [sales].[Orders] ADD [note] nvarchar(50) NULL", "CREATE NONCLUSTERED INDEX [IX_Orders_note]")
+	if strings.Contains(alter, "CREATE TABLE") {
+		t.Errorf("ALTER script creates a table:\n%s", alter)
 	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
-		t.Fatalf("sql test copy: exit %d\n%s", code, stderr.String())
-	}
-	alter := stdout.String()
-	if !strings.Contains(alter, "ALTER TABLE [sales].[Orders] ADD [note] nvarchar(50) NULL") ||
-		!strings.Contains(alter, "CREATE NONCLUSTERED INDEX [IX_Orders_note]") || strings.Contains(alter, "CREATE TABLE") {
-		t.Errorf("ALTER script:\n%s", alter)
-	}
-	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", alter); err != nil {
-		t.Fatalf("running the ALTER script: %v\n%s", err, alter)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
-		t.Errorf("diff after the ALTER script: exit %d\n%s%s", code, stdout.String(), stderr.String())
-	}
-
 	// A wider column is changed in place.
-	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ALTER COLUMN memo nvarchar(80) NULL'"); err != nil {
-		t.Fatal(err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
-	widen := stdout.String()
-	if want := "ALTER TABLE [sales].[Orders] ALTER COLUMN [memo] nvarchar(80) NULL;"; !strings.Contains(widen, want) || strings.Contains(widen, "manual") {
-		t.Fatalf("want only %q in:\n%s%s", want, widen, stderr.String())
-	}
-	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", widen); err != nil {
-		t.Fatalf("running the script: %v\n%s", err, widen)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
-		t.Errorf("diff after widening: exit %d\n%s%s", code, stdout.String(), stderr.String())
-	}
-
+	alterRound(t, db, []string{"ALTER TABLE sales.Orders ALTER COLUMN memo nvarchar(80) NULL"},
+		"ALTER TABLE [sales].[Orders] ALTER COLUMN [memo] nvarchar(80) NULL;")
 	// New constraints are added.
-	for _, stmt := range []string{
-		"ALTER TABLE sales.Orders ADD CONSTRAINT CK_Orders_memo CHECK (memo <> N''x'')",
+	alterRound(t, db, []string{
+		"ALTER TABLE sales.Orders ADD CONSTRAINT CK_Orders_memo CHECK (memo <> N'x')",
 		"ALTER TABLE sales.Orders ADD CONSTRAINT UQ_Orders_memo UNIQUE (memo)",
-	} {
-		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
-			t.Fatalf("%v\n%s", err, stmt)
-		}
-	}
-	stdout.Reset()
-	stderr.Reset()
-	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
-	constraints := stdout.String()
-	if !strings.Contains(constraints, "ADD CONSTRAINT [UQ_Orders_memo] UNIQUE") ||
-		!strings.Contains(constraints, "ADD CONSTRAINT [CK_Orders_memo] CHECK") || strings.Contains(constraints, "manual") {
-		t.Fatalf("constraint script:\n%s%s", constraints, stderr.String())
-	}
-	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", constraints); err != nil {
-		t.Fatalf("running the script: %v\n%s", err, constraints)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
-		t.Errorf("diff after adding constraints: exit %d\n%s%s", code, stdout.String(), stderr.String())
-	}
-
+	}, "ADD CONSTRAINT [UQ_Orders_memo] UNIQUE", "ADD CONSTRAINT [CK_Orders_memo] CHECK")
 	// A changed index is rebuilt in place.
-	if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'CREATE INDEX IX_Orders_note ON sales.Orders (note, memo) WITH (DROP_EXISTING = ON)'"); err != nil {
-		t.Fatal(err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
-	rebuild := stdout.String()
-	if !strings.Contains(rebuild, "([note], [memo]) WITH (DROP_EXISTING = ON);") || strings.Contains(rebuild, "manual") {
-		t.Fatalf("index script:\n%s%s", rebuild, stderr.String())
-	}
-	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", rebuild); err != nil {
-		t.Fatalf("running the script: %v\n%s", err, rebuild)
-	}
-
+	alterRound(t, db, []string{"CREATE INDEX IX_Orders_note ON sales.Orders (note, memo) WITH (DROP_EXISTING = ON)"},
+		"([note], [memo]) WITH (DROP_EXISTING = ON);")
 	// Renamed indexes and constraints are renamed in place.
-	for _, stmt := range []string{
-		"EXEC sp_rename N''sales.Orders.IX_Orders_note'', N''IX_Orders_note_memo'', N''INDEX''",
-		"EXEC sp_rename N''sales.CK_Orders_memo'', N''CK_Orders_memo_set'', N''OBJECT''",
-	} {
-		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'"+stmt+"'"); err != nil {
-			t.Fatalf("%v\n%s", err, stmt)
-		}
-	}
-	stdout.Reset()
-	stderr.Reset()
-	run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
-	renames := stdout.String()
-	if !strings.Contains(renames, "N'IX_Orders_note_memo', N'INDEX'") || !strings.Contains(renames, "N'CK_Orders_memo_set', N'OBJECT'") ||
-		strings.Contains(renames, "manual") {
-		t.Fatalf("rename script:\n%s%s", renames, stderr.String())
-	}
-	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", renames); err != nil {
-		t.Fatalf("running the script: %v\n%s", err, renames)
-	}
-
+	alterRound(t, db, []string{
+		"EXEC sp_rename N'sales.Orders.IX_Orders_note', N'IX_Orders_note_memo', N'INDEX'",
+		"EXEC sp_rename N'sales.CK_Orders_memo', N'CK_Orders_memo_set', N'OBJECT'",
+	}, "N'IX_Orders_note_memo', N'INDEX'", "N'CK_Orders_memo_set', N'OBJECT'")
 	// A default is added, then changed: the script drops the old one by the name SQL Server gave it.
-	for i, def := range []string{"N''none''", "N''n/a''"} {
-		if i > 0 {
-			if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'DECLARE @n sysname = (SELECT name FROM sys.default_constraints "+
-				"WHERE parent_object_id = OBJECT_ID(''sales.Orders'')); EXEC(''ALTER TABLE sales.Orders DROP CONSTRAINT '' + @n)'"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql N'ALTER TABLE sales.Orders ADD DEFAULT "+def+" FOR memo'"); err != nil {
-			t.Fatal(err)
-		}
-		stdout.Reset()
-		stderr.Reset()
-		run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr)
-		script := stdout.String()
-		if !strings.Contains(script, "ADD DEFAULT") || strings.Contains(script, "manual") {
-			t.Fatalf("default script:\n%s%s", script, stderr.String())
-		}
-		if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", script); err != nil {
-			t.Fatalf("running the script: %v\n%s", err, script)
-		}
-		stdout.Reset()
-		stderr.Reset()
-		if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
-			t.Errorf("diff after setting a default: exit %d\n%s%s", code, stdout.String(), stderr.String())
-		}
-	}
+	alterRound(t, db, []string{"ALTER TABLE sales.Orders ADD DEFAULT N'none' FOR memo"}, "ADD DEFAULT")
+	alterRound(t, db, []string{dropMemoDefault, "ALTER TABLE sales.Orders ADD DEFAULT N'n/a' FOR memo"}, "ADD DEFAULT")
+	// A column that an index, a unique constraint, a check and a default use is widened: the script
+	// drops them, changes the column and makes them again.
+	alterRound(t, db, []string{
+		"DROP INDEX IX_Orders_note_memo ON sales.Orders",
+		"ALTER TABLE sales.Orders DROP CONSTRAINT UQ_Orders_memo, CK_Orders_memo_set",
+		dropMemoDefault,
+		"ALTER TABLE sales.Orders ALTER COLUMN memo nvarchar(120) NULL",
+		"CREATE INDEX IX_Orders_note_memo ON sales.Orders (note, memo)",
+		"ALTER TABLE sales.Orders ADD CONSTRAINT UQ_Orders_memo UNIQUE (memo), CONSTRAINT CK_Orders_memo_set CHECK (memo <> N'x')",
+		"ALTER TABLE sales.Orders ADD DEFAULT N'n/a' FOR memo",
+	}, "DROP INDEX [IX_Orders_note_memo]", "DROP CONSTRAINT [UQ_Orders_memo]", "ALTER COLUMN [memo] nvarchar(120) NULL",
+		"ADD DEFAULT ((N'n/a')) FOR [memo]")
 
 	if *update {
 		os.RemoveAll(golden)
@@ -365,13 +269,13 @@ func TestSnapshotCommand(t *testing.T) {
 
 // execRetry runs a statement, running it again when SQL Server picks it as a deadlock victim.
 // Test packages run at the same time, and creating and dropping databases at once can deadlock.
-func execRetry(ctx context.Context, db *sql.DB, query string) error {
+func execRetry(ctx context.Context, db *sql.DB, query string, args ...any) error {
 	var err error
 	// Dropping a database deadlocks with another test package listing databases at the same
 	// time; SQL Server makes the drop the victim, so wait a little longer each time and retry.
 	wait := 100 * time.Millisecond
 	for range 10 {
-		_, err = db.ExecContext(ctx, query)
+		_, err = db.ExecContext(ctx, query, args...)
 		var me mssql.Error
 		if !errors.As(err, &me) || me.Number != 1205 {
 			return err
@@ -449,4 +353,45 @@ func TestCheckCommand(t *testing.T) {
 		report.Problems[0].File != "Sales/dbo/Orders.yaml" {
 		t.Errorf("json report: %+v", report)
 	}
+}
+
+// dropMemoDefault drops the default of sales.Orders.memo by the name SQL Server gave it.
+const dropMemoDefault = "DECLARE @n sysname = (SELECT d.name FROM sys.default_constraints d JOIN sys.columns c " +
+	"ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id " +
+	"WHERE d.parent_object_id = OBJECT_ID('sales.Orders') AND c.name = 'memo'); EXEC('ALTER TABLE sales.Orders DROP CONSTRAINT ' + @n)"
+
+// alterRound runs each change in SnapTest, then has sql write the script that brings SnapCopy in
+// line. It checks the script holds each wanted text and leaves nothing to a person, runs it in
+// SnapCopy, and checks the two databases then match. It returns the script.
+func alterRound(t *testing.T, db *sql.DB, changes []string, want ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, stmt := range changes {
+		if err := execRetry(ctx, db, "EXEC SnapTest.sys.sp_executesql @p1", stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"sql", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("sql test copy: exit %d\n%s", code, stderr.String())
+	}
+	script := stdout.String()
+	for _, w := range want {
+		if !strings.Contains(script, w) {
+			t.Fatalf("want %q in:\n%s%s", w, script, stderr.String())
+		}
+	}
+	if strings.Contains(script, "manual") {
+		t.Fatalf("script leaves steps to a person:\n%s%s", script, stderr.String())
+	}
+	if _, err := db.ExecContext(ctx, "EXEC SnapCopy.sys.sp_executesql @p1", script); err != nil {
+		t.Fatalf("running the script: %v\n%s", err, script)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"diff", "test", "copy", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("diff after the script: exit %d\n%s%s\nscript:\n%s", code, stdout.String(), stderr.String(), script)
+	}
+	return script
 }
