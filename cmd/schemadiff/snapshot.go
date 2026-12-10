@@ -90,9 +90,10 @@ func snapshot(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "schemadiff: %v\n", err)
 		return exitError
 	}
-	fmt.Fprintf(stderr, "Wrote %d tables from %d databases to %s.\n", tables, len(snap.Databases), *out)
+	fmt.Fprintf(stderr, "Wrote %s from %s to %s.\n", count(tables, "table"), count(len(snap.Databases), "database"), *out)
 	if unsupported > 0 {
-		fmt.Fprintf(stderr, "%d tables use features schemadiff does not compare; their files list them under unsupported.\n", unsupported)
+		fmt.Fprintf(stderr, "%s %s features schemadiff does not compare; %s under unsupported.\n",
+			count(unsupported, "table"), pick(unsupported, "uses", "use"), pick(unsupported, "its file lists them", "their files list them"))
 	}
 	return exitOK
 }

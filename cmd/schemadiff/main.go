@@ -181,3 +181,16 @@ func yesNo(b bool) string {
 	}
 	return "no"
 }
+
+// count writes a number with a noun, singular for one: 1 table, 2 tables.
+func count(n int, noun string) string {
+	return fmt.Sprintf("%d %s", n, pick(n, noun, noun+"s"))
+}
+
+// pick chooses the singular word for one and the plural for any other number.
+func pick(n int, one, other string) string {
+	if n == 1 {
+		return one
+	}
+	return other
+}

@@ -175,7 +175,8 @@ func sqlCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if manualSteps > 0 {
-		fmt.Fprintf(stderr, "%d differences need a person; they are the %s lines.\n", manualSteps, sqlscript.ManualPrefix)
+		fmt.Fprintf(stderr, "%s %s a person; %s the %s %s.\n", count(manualSteps, "difference"), pick(manualSteps, "needs", "need"),
+			pick(manualSteps, "it is", "they are"), sqlscript.ManualPrefix, pick(manualSteps, "line", "lines"))
 	}
 	return exitOK
 }

@@ -364,8 +364,15 @@ func referential(clause, what string) string {
 	return when(what != "" && what != "no action", clause+" "+strings.ToUpper(what))
 }
 
-// WrapScript makes a database's script all or nothing: SQL Server can undo every statement the
-// script holds, so it runs in one transaction.
+// sessionOptions are the settings that filtered indexes and indexes on computed columns require.
+// Most clients set them, but the classic sqlcmd leaves QUOTED_IDENTIFIER off unless given -I, so
+// the script sets them itself.
+const sessionOptions = "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;\n" +
+	"SET NUMERIC_ROUNDABORT OFF;\n"
+
+// WrapScript readies a database's script to run from any client and makes it all or nothing: it
+// sets the session options the statements need, and as SQL Server can undo every statement the
+// script holds, runs it in one transaction.
 func WrapScript(script string) string {
-	return "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n\n" + script + "\nCOMMIT TRANSACTION;\n"
+	return sessionOptions + "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n\n" + script + "\nCOMMIT TRANSACTION;\n"
 }

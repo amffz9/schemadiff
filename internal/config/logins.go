@@ -20,6 +20,9 @@ type Login struct {
 	// Encrypt is "true" (the default), "false" or "strict".
 	Encrypt                string `yaml:"encrypt"`
 	TrustServerCertificate bool   `yaml:"trust_server_certificate"`
+	// Credentials, when set, take the user name and password from another file in place of
+	// User and Password.
+	Credentials *Credentials `yaml:"credentials"`
 }
 
 // LoginsPath returns where the user's logins file lives: logins.yaml in the schemadiff folder of
@@ -66,6 +69,14 @@ func LoadLogins(path string) (map[string]Login, error) {
 		default:
 			return nil, fmt.Errorf("%s: login %s: encrypt must be true, false or strict, not %q", path, name, l.Encrypt)
 		}
+		if l.Credentials != nil {
+			if l.User != "" || l.Password != "" {
+				return nil, fmt.Errorf("%s: login %s: give user and password or credentials, not both", path, name)
+			}
+			if err := l.Credentials.check(); err != nil {
+				return nil, fmt.Errorf("%s: login %s: %w", path, name, err)
+			}
+		}
 	}
 	return logins, nil
 }
@@ -99,6 +110,14 @@ func Resolve(cfg Config, logins map[string]Login, loginsPath, name string) (Targ
 	login, ok := logins[name]
 	if !ok {
 		return t, fmt.Errorf("no login for connection %s: add one to %s", name, loginsPath)
+	}
+	if c := login.Credentials; c != nil {
+		// Read now, not with the logins file, so one login's missing file does not stop the rest.
+		user, password, err := c.load(filepath.Dir(loginsPath))
+		if err != nil {
+			return t, fmt.Errorf("login %s: %w", name, err)
+		}
+		login.User, login.Password = user, password
 	}
 	t.Login = login
 	if !(inConfig && conn.Engine != "") && login.Engine != "" {

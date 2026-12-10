@@ -17,12 +17,25 @@ type Conn struct {
 	db *sql.DB
 }
 
-// Open parses the connection string, connects and checks that the connection works.
+// Open parses the connection string, connects and checks that the connection works. The session
+// is read-only, so the server refuses any change, DDL included, whatever the login may do.
 func Open(ctx context.Context, dsn string) (*Conn, error) {
+	return open(ctx, dsn, true)
+}
+
+// open is Open, with a choice for tests that must set up databases.
+func open(ctx context.Context, dsn string, readOnly bool) (*Conn, error) {
 	cfg, err := driver.ParseDSN(dsn)
 	if err != nil {
 		// The driver's message can quote the connection string, password included.
 		return nil, errors.New("the connection string is not valid (details hidden, as they may include the password)")
+	}
+	if readOnly {
+		if cfg.Params == nil {
+			cfg.Params = map[string]string{}
+		}
+		// The driver sets each parameter on every connection it opens.
+		cfg.Params["transaction_read_only"] = "1"
 	}
 	connector, err := driver.NewConnector(cfg)
 	if err != nil {

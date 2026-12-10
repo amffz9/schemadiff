@@ -34,6 +34,23 @@ shop:
   password: "..."
 ```
 
+A login can instead take its user name and password from a file your project already keeps, in
+ini, toml, json, yaml or env format, or found with a regular expression; see `credentials` in
+[the design](docs/design.md). The server stays in the login:
+
+```yaml
+app:
+  server: localhost:1433
+  credentials:
+    file: ~/projects/app/database.ini
+    section: sales
+    user: username       # the keys that hold the two values
+    password: password
+```
+
+Whatever the login may do, schemadiff's own connection is read-only: MySQL refuses any change in the
+session, and on SQL Server everything runs inside a transaction that is never committed.
+
 Then:
 
 ```

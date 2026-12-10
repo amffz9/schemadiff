@@ -67,8 +67,8 @@ func check(args []string, stdout, stderr io.Writer) int {
 		for _, p := range problems {
 			fmt.Fprintln(stdout, p)
 		}
-		fmt.Fprintf(stderr, "Checked %d tables in %d databases: %d errors, %d warnings.\n",
-			tables, len(f.Databases), errs, len(problems)-errs)
+		fmt.Fprintf(stderr, "Checked %s in %s: %s, %s.\n", count(tables, "table"), count(len(f.Databases), "database"),
+			count(errs, "error"), count(len(problems)-errs, "warning"))
 	}
 	if errs > 0 || (*strict && len(problems) > 0) {
 		return exitFound

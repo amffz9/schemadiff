@@ -23,12 +23,42 @@ func testConn(t *testing.T) *Conn {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c, err := Open(ctx, dsn)
+	// Tests set up their databases through it, so it can write; TestOpenIsReadOnly checks Open.
+	c, err := open(ctx, dsn, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
 	return c
+}
+
+func TestOpenIsReadOnly(t *testing.T) {
+	admin := testConn(t)
+	dsn := os.Getenv("SCHEMADIFF_TEST_SQLSERVER")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		admin.db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS ReadOnlyTest; DROP TABLE IF EXISTS tempdb.dbo.read_only_test")
+	})
+	if _, err := c.db.ExecContext(ctx, "CREATE DATABASE ReadOnlyTest"); err == nil {
+		t.Error("CREATE DATABASE succeeded on a read-only connection")
+	}
+	// A table can be made, but it is gone once the connection closes.
+	if _, err := c.db.ExecContext(ctx, "CREATE TABLE tempdb.dbo.read_only_test (a int)"); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	var left int
+	if err := admin.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tempdb.sys.tables WHERE name = 'read_only_test'").Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Error("a table made on a read-only connection outlived it")
+	}
 }
 
 func TestOpenHidesPassword(t *testing.T) {

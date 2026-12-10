@@ -75,3 +75,12 @@ func TestAlterScriptRename(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapScript(t *testing.T) {
+	got := WrapScript("CREATE TABLE [T] ([a] int);\n")
+	// The options come first, as SQL Server reads QUOTED_IDENTIFIER when it parses the batch.
+	if !strings.HasPrefix(got, "SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;\n") ||
+		!strings.Contains(got, "BEGIN TRANSACTION;\n\nCREATE TABLE [T] ([a] int);\n\nCOMMIT TRANSACTION;\n") {
+		t.Errorf("WrapScript:\n%s", got)
+	}
+}

@@ -30,8 +30,8 @@ on purpose, never as a side effect.
 - Use the standard library first.
 - Add a module only when writing the code ourselves would be large or risky, and only if the module
   is maintained and its license allows an MIT release.
-- Planned modules: the SQL Server driver, the MySQL driver and one YAML library. Anything else is
-  discussed first.
+- Modules: the SQL Server driver, the MySQL driver, one YAML library and one TOML library, for
+  credentials files. Anything else is discussed first.
 
 ## Layout
 

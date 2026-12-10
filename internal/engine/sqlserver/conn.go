@@ -18,14 +18,30 @@ type Conn struct {
 	encryption string
 }
 
-// Open parses the connection string, connects and checks that the connection works.
+// readOnlySQL runs on every connection as it opens. SQL Server has no read-only session, so the
+// connection opens a transaction and never commits it: CREATE, ALTER and DROP DATABASE are refused
+// inside one, and anything else is undone when the connection closes. With implicit transactions
+// on, a stray COMMIT would only start another.
+const readOnlySQL = "SET IMPLICIT_TRANSACTIONS ON; BEGIN TRANSACTION;"
+
+// Open parses the connection string, connects and checks that the connection works. The
+// connection cannot change anything, whatever the login may do.
 func Open(ctx context.Context, dsn string) (*Conn, error) {
+	return open(ctx, dsn, true)
+}
+
+// open is Open, with a choice for tests that must set up databases.
+func open(ctx context.Context, dsn string, readOnly bool) (*Conn, error) {
 	cfg, err := msdsn.Parse(dsn)
 	if err != nil {
 		// The driver's message can quote the connection string, password included.
 		return nil, errors.New("the connection string is not valid (details hidden, as they may include the password)")
 	}
-	db := sql.OpenDB(mssql.NewConnectorConfig(cfg))
+	connector := mssql.NewConnectorConfig(cfg)
+	if readOnly {
+		connector.SessionInitSQL = readOnlySQL
+	}
+	db := sql.OpenDB(connector)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("connecting to %s: %w", cfg.Host, err)

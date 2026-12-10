@@ -3,6 +3,7 @@ module github.com/amffz9/schemadiff
 go 1.27.5
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/microsoft/go-mssqldb v1.12.0
 	go.yaml.in/yaml/v4 v4.0.0

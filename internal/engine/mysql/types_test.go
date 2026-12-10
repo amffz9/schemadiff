@@ -66,12 +66,33 @@ func testConn(t *testing.T) *Conn {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c, err := Open(ctx, dsn)
+	// Tests set up their databases through it, so it can write; TestOpenIsReadOnly checks Open.
+	c, err := open(ctx, dsn, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
 	return c
+}
+
+func TestOpenIsReadOnly(t *testing.T) {
+	dsn := os.Getenv("SCHEMADIFF_TEST_MYSQL")
+	if dsn == "" {
+		t.Skip("SCHEMADIFF_TEST_MYSQL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	t.Cleanup(func() { dropDatabase(t, testConn(t), "ReadOnlyTest") })
+	for _, s := range []string{"CREATE DATABASE ReadOnlyTest", "CREATE TABLE mysql.read_only_test (a int)"} {
+		if _, err := c.db.ExecContext(ctx, s); err == nil || !strings.Contains(err.Error(), "READ ONLY") {
+			t.Errorf("%s: err = %v, want a read-only refusal", s, err)
+		}
+	}
 }
 
 func TestOpenHidesPassword(t *testing.T) {

@@ -115,7 +115,7 @@ func TestSnapshotCommand(t *testing.T) {
 	if code := run([]string{"snapshot", "test", "--out", "snap", "--db", "SnapTest"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "Wrote 2 tables from 1 databases") {
+	if !strings.Contains(stderr.String(), "Wrote 2 tables from 1 database") {
 		t.Errorf("message: %q", stderr.String())
 	}
 
@@ -173,14 +173,14 @@ func TestSnapshotCommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"diff", "schema", "test"}, &stdout, &stderr); code != exitOK ||
-		!strings.Contains(stderr.String(), "1 tables are not in schema") {
+		!strings.Contains(stderr.String(), "1 table is not in schema") {
 		t.Errorf("diff of the written schema: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"diff", "test", "schema"}, &stdout, &stderr); code != exitOK ||
-		!strings.Contains(stderr.String(), "1 tables are not in schema") {
+		!strings.Contains(stderr.String(), "1 table is not in schema") {
 		t.Errorf("diff with the written schema second: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 

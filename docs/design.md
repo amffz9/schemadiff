@@ -118,6 +118,32 @@ dev:
   environment variable instead, for CI.
 - Every command, `conntest` included, takes a connection name, never a connection string.
 
+A login can take its user name and password from a file a project already keeps, such as an app's
+dev database settings, instead of repeating them. `credentials` names the file, its format and where
+the two values are:
+
+```yaml
+dev:
+  engine: sqlserver
+  server: localhost:1434
+  trust_server_certificate: true
+  credentials:
+    file: ~/projects/app/database.ini # absolute, under ~, or beside logins.yaml
+    format: ini                      # ini, toml, json, yaml, env or pattern; default: the extension
+    section: sales                   # ini section, or dotted path to a table in toml, json or yaml
+    user: username                   # the key that holds the user name
+    password: password               # the key that holds the password
+```
+
+- Formats: `ini` (sections and `key = value`), `toml`, `json`, `yaml`, and `env` (`KEY=value` lines,
+  no section). For any other format, `pattern` takes `user` and `password` as regular expressions,
+  each with one group that captures the value.
+- Only `logins.yaml` can point at a file, so the project config still holds no login. The server
+  stays in the login, as an app's own settings often name a host only its containers can reach.
+- The file is read each time a command runs. Errors name the file, section and key, never a value.
+  Its permissions are the project's business and are not checked.
+- A login gives its own user and password or `credentials`, not both.
+
 ## The YAML schema format
 
 A table fits in a few lines; detail is added only where it matters. Each column is one line in the
@@ -429,6 +455,14 @@ schemadiff needs a login that can see structure and nothing else, and it only ev
 - **Checked first:** catalog views return nothing, not an error, when a permission is missing.
   schemadiff checks its permissions in each database before reading and stops with exit code 2 if
   they fall short, so a weak login cannot look like a clean match.
+- **Read-only connection:** whatever the login may do, schemadiff makes its own connection unable to
+  change anything, so a dev login with full rights is safe to use. On MySQL the session is read-only
+  (`transaction_read_only`), and the server refuses every write, DDL included. SQL Server has no
+  read-only session, so the connection turns on implicit transactions and opens one as it connects,
+  and never commits: `CREATE`, `ALTER` and `DROP DATABASE` are refused, and anything else is undone
+  when the connection closes. Both were tested. This guards against a mistake in schemadiff, which
+  runs only `SELECT` on catalog views; a login that can read structure and nothing more is still the
+  better choice where one can be had.
 - **Read-only by design:** it runs `SELECT` on catalog views only, naming each database in the query
   rather than switching with `USE`. The `sql` command prints statements; nothing in schemadiff runs
   them.
@@ -478,14 +512,15 @@ setup scripts stop hand-kept copies drifting.
    keys, so other renames there stay manual. Foreign keys come after every other statement, since
    one may need a table, column or key the script adds. On SQL Server each database's script runs in
    one transaction, so a statement that fails leaves nothing changed; MySQL commits each statement
-   as it goes. A column with a feature the model does not keep, such as MySQL's ON UPDATE, is never
-   restated, and MySQL restates a character column only with the exact collation a live database
-   reports. A column written in the long form with `was: old_name` is renamed (`sp_rename` on SQL
-   Server, `RENAME COLUMN` on MySQL) before anything else is compared. A column whose type only
-   widens (a longer string, a bigger decimal, `int` to `bigint`) or that starts allowing nulls is
-   changed in place, when no key, index, check, computed column or default depends on it (a
-   fixed-length type never widens, as that pads every value); any other change to a column stays a
-   `-- manual:` line.
+   as it goes. A SQL Server script also sets the session options that filtered indexes need, as the
+   classic sqlcmd leaves QUOTED_IDENTIFIER off. A column with a feature the model does not keep,
+   such as MySQL's ON UPDATE, is never restated, and MySQL restates a character column only with the
+   exact collation a live database reports. A column written in the long form with `was: old_name`
+   is renamed (`sp_rename` on SQL Server, `RENAME COLUMN` on MySQL) before anything else is
+   compared. A column whose type only widens (a longer string, a bigger decimal, `int` to `bigint`)
+   or that starts allowing nulls is changed in place, when no key, index, check, computed column or
+   default depends on it (a fixed-length type never widens, as that pads every value); any other
+   change to a column stays a `-- manual:` line.
 6. **v0.6, public release.** GitHub repo, license, release executables for Linux, macOS and Windows.
 
 A project can adopt it in steps: a first YAML schema from a dev snapshot, then a diff in CI or a git
@@ -506,7 +541,9 @@ Decided:
 - **YAML library: `go.yaml.in/yaml/v4`.** It is the YAML organization's maintained successor to
   `gopkg.in/yaml.v3`, stable since November 2026, with no dependencies of its own. It rejects unknown
   and duplicate keys and names the line, and its `Node` type keeps keys in file order. Apache-2.0,
-  with MIT for the parts ported from libyaml; both allow an MIT release.
+  with MIT for the parts ported from libyaml; both allow an MIT release. For credentials files in
+  TOML, `github.com/BurntSushi/toml`: MIT, no dependencies of its own, and a full TOML parser is too
+  large and risky to write ourselves.
 
 Open:
 

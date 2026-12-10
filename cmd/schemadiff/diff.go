@@ -159,7 +159,8 @@ func diffCmd(args []string, stdout, stderr io.Writer) int {
 					fmt.Fprintf(stdout, "not in %s: %s\n", writtenLabel(a, b), s)
 				}
 			} else {
-				fmt.Fprintf(stderr, "%d tables are not in %s; --extras lists them.\n", len(skipped), writtenLabel(a, b))
+				fmt.Fprintf(stderr, "%s %s not in %s; --extras lists them.\n",
+					count(len(skipped), "table"), pick(len(skipped), "is", "are"), writtenLabel(a, b))
 			}
 		}
 		if !found {
