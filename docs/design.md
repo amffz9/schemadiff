@@ -604,6 +604,11 @@ Open:
 - [ ] License for the public release. MIT is the likely choice; both drivers allow it.
 - [ ] Windows authentication on Linux and macOS: NTLM only, or Kerberos too? The connection test
       decides.
+- [ ] A table scope for `snapshot` and the config. `snapshot` takes only `--db`, so getting one
+      table's definition from a large database (one project's GIS database holds about 900 tables,
+      of which it uses about 10) means snapshotting all of it. Add `--table` to `snapshot`, and
+      `scope.tables` (include patterns) to `schemadiff.yaml` for every command. Not needed yet: a
+      written schema already compares only the tables it declares.
 - [x] Does `REFERENCES` give MySQL a structure-only login? Answered: yes, on MySQL 8.4 (see
       Permissions).
 
